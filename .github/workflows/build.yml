@@ -1,0 +1,35 @@
+name: Build image
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 3 * *" # monthly, to pick up security updates
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tests
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements.txt pytest
+          sudo .venv/bin/python -m pytest -q tests
+
+      - name: Build and publish
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --pull --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+          docker push --all-tags "$IMAGE"

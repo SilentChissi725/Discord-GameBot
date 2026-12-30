@@ -1,0 +1,71 @@
+# Changes here are picked up right away. No restart needed.
+
+# Containers you already have that friends may start and stop.
+# Nothing outside this list (and what the bot creates) can be touched.
+# "container" is the exact name in Unraid's Docker tab.
+existing: []
+#existing:
+#  - container: Vintage-Story
+#    address: example.gl.at.ply.gg:12345
+
+# Ports for new servers, with the playit address that points at each one.
+# One port = one server. The free playit plan allows 4 ports in total.
+port_pools:
+  minecraft:
+    25570: ""
+    25571: ""
+  vintagestory:
+    42430: ""
+    42431: ""
+
+# What friends can pick in /create.
+templates:
+  minecraft-paper:
+    label: Minecraft (Paper, supports plugins)
+    image: itzg/minecraft-server
+    data: /data
+    port: 25565
+    port_pool: minecraft
+    memory: 5g          # the most this server can ever use
+    cpus: 3
+    needs_minecraft_eula: true
+    player_env: OPS     # makes "minecraft_name" an operator
+    env:
+      TYPE: PAPER
+      VERSION: LATEST   # or a fixed version such as "1.21.8"
+      MEMORY: 4G        # keep about 1 GB below "memory"
+      UID: 99
+      GID: 100
+
+  minecraft-vanilla:
+    label: Minecraft (Vanilla)
+    image: itzg/minecraft-server
+    data: /data
+    port: 25565
+    port_pool: minecraft
+    memory: 5g
+    cpus: 3
+    needs_minecraft_eula: true
+    player_env: OPS
+    env:
+      TYPE: VANILLA
+      VERSION: LATEST
+      MEMORY: 4G
+      UID: 99
+      GID: 100
+
+  vintage-story:
+    label: Vintage Story
+    image: ghcr.io/ich777/vintagestory
+    data: /vintagestory
+    port: 42420
+    protocols: [tcp, udp]
+    port_pool: vintagestory
+    memory: 6g
+    cpus: 3
+    ready_log: Dedicated Server now running on Port
+    no_new_privileges: false   # this image uses "screen", which needs it off
+    env:
+      VS_CHANNEL: stable
+      UID: 99
+      GID: 100

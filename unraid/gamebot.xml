@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>gamebot</Name>
+  <Repository>ghcr.io/silentchissi725/discord-gamebot:latest</Repository>
+  <Registry>https://github.com/SilentChissi725/Discord-GameBot/pkgs/container/discord-gamebot</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/SilentChissi725/Discord-GameBot</Support>
+  <Project>https://github.com/SilentChissi725/Discord-GameBot</Project>
+  <Overview>Lets friends create, start and stop game servers from Discord. They only reach servers made by the bot or listed in config.yml.</Overview>
+  <Category>GameServers: Tools:Utilities</Category>
+  <ExtraParams>--restart=unless-stopped --memory=256m --security-opt=no-new-privileges:true</ExtraParams>
+  <Config Name="Discord bot token" Target="DISCORD_TOKEN" Default="" Mode="" Description="From the Discord Developer Portal. Keep it secret." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Discord server ID" Target="DISCORD_SERVER_ID" Default="" Mode="" Description="Commands only work in this Discord server." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Player role ID" Target="PLAYER_ROLE_ID" Default="" Mode="" Description="People with this role can use the bot." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Admin role ID" Target="ADMIN_ROLE_ID" Default="" Mode="" Description="Optional. This role can delete servers made by others." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="I accept the Minecraft EULA" Target="MINECRAFT_EULA" Default="false|true" Mode="" Description="Set to true if you accept https://aka.ms/MinecraftEULA. Minecraft templates stay hidden until then." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Servers running at once" Target="MAX_RUNNING" Default="3" Mode="" Description="Protects your RAM. Counts created servers and the ones in config.yml." Type="Variable" Display="always" Required="false" Mask="false">3</Config>
+  <Config Name="Servers per person" Target="SERVERS_PER_PERSON" Default="2" Mode="" Description="How many servers one friend can have." Type="Variable" Display="always" Required="false" Mask="false">2</Config>
+  <Config Name="Settings folder" Target="/config" Default="/mnt/user/appdata/gamebot" Mode="rw" Description="Holds config.yml: templates, ports and playit addresses." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/gamebot</Config>
+  <Config Name="Game servers folder" Target="/games" Default="/mnt/user/appdata/gameservers" Mode="rw" Description="Worlds of created servers. Use a folder just for this." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/gameservers</Config>
+  <Config Name="Docker" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Lets the bot control containers." Type="Path" Display="advanced" Required="true" Mask="false">/var/run/docker.sock</Config>
+</Container>
