@@ -1,5 +1,6 @@
 *
 !bot.py
 !servers.py
+!templates.yml
 !config.default.yml
 !requirements.txt

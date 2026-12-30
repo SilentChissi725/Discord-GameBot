@@ -8,10 +8,13 @@ Safety rules enforced here, whatever Discord sends:
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import os
 import re
 import socket
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -25,8 +28,8 @@ from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 log = logging.getLogger("gamebot")
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,23}")
-PLAYER_RE = re.compile(r"[A-Za-z0-9_]{3,16}")
 PREFIX = "game-"
+BUILTIN = Path(__file__).with_name("templates.yml")
 LABEL = "gamebot."
 STOP_SECONDS = 90
 READY_LOG_SECONDS = 30 * 60  # after this, stop reading logs and assume it is up
@@ -49,21 +52,92 @@ class PortBusy(BotError):
 
 
 @dataclass(frozen=True)
+class Option:
+    """One field in the form friends fill in. The key is the container variable it sets."""
+
+    key: str
+    label: str
+    hint: str
+    default: str
+    choices: dict[str, str]  # value -> text in the menu; empty means a text field
+    match: str
+    required: bool
+    images: dict[str, str]  # pattern for the value -> image to use instead
+    links: dict[str, str]  # for lists: pattern for one line -> variable it goes into
+
+    def clean(self, value: str) -> str:
+        value = value.strip()
+        if not value:
+            if self.required:
+                raise BotError(f"**{self.label}** cannot be empty.")
+            return ""
+        if self.choices:
+            if value not in self.choices:
+                raise BotError(f"**{self.label}** has to be one of the choices.")
+            return value
+        if self.links:
+            items = [re.split(r"[?#]", item)[0] for item in re.split(r"[\s,]+", value)]
+            for item in filter(None, items):
+                if not self._link(item):
+                    raise BotError(f"I don't recognise `{item[:100]}` under **{self.label}**. {self.hint}")
+            return "\n".join(dict.fromkeys(filter(None, items)))
+        value = re.split(r"[?#]", value)[0] if value.startswith("https://") else value
+        if not re.fullmatch(self.match, value):
+            raise BotError(f"**{self.label}** does not look right. {self.hint}".strip())
+        return value
+
+    def _link(self, item: str) -> tuple[str, str] | None:
+        """Turns a pasted link into (variable, "name" or "name:version")."""
+        for pattern, variable in self.links.items():
+            if found := re.fullmatch(pattern, item):
+                return variable, ":".join(filter(None, found.groups()))
+        return None
+
+    def env(self, value: str) -> dict[str, str]:
+        if not self.links:
+            return {self.key: value} if value else {}
+        lists = {variable: [] for variable in self.links.values()}  # an empty list removes old mods
+        for variable, name in filter(None, map(self._link, value.split())):
+            lists[variable].append(name)
+        return {variable: ",".join(names) for variable, names in lists.items()}
+
+
+@dataclass(frozen=True)
+class ModFolder:
+    folder: str
+    files: tuple[str, ...]  # allowed endings
+    missing_list: str | None  # file in which the game lists mods to download by hand
+    missing_folder: str | None
+
+
+@dataclass(frozen=True)
 class Template:
     key: str
     label: str
     image: str
-    data: str
+    data: dict[str, str]  # folder in the container -> subfolder of the server's folder
     port: int
     protocols: tuple[str, ...]
     port_pool: str
     memory: str
     cpus: float
     env: dict[str, str]
-    player_env: str | None
+    options: tuple[Option, ...]
     needs_minecraft_eula: bool
     no_new_privileges: bool
     ready_log: str | None
+    mods: ModFolder | None
+    secrets: tuple[str, ...]  # settings of the bot's own container to pass on
+
+    def clean(self, raw: dict[str, str]) -> dict[str, str]:
+        return {o.key: o.clean(raw.get(o.key, o.default)) for o in self.options}
+
+    def image_for(self, values: dict[str, str]) -> str:
+        for option in self.options:
+            for pattern, image in option.images.items():
+                if re.fullmatch(pattern, values.get(option.key, "")):
+                    return image
+        return self.image
 
 
 @dataclass(frozen=True)
@@ -72,57 +146,143 @@ class Config:
     pools: dict[str, dict[int, str]]
     existing: dict[str, str]  # container name -> address
     share_ports: bool
+    mod_uploads: str  # admins, owners or nobody
 
 
-def _env_value(value) -> str:
+def _text(value) -> str:
+    if value is None:
+        return ""
     return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def _merge(base: dict, changes: dict) -> dict:
+    """config.yml only has to name what differs from a built-in game."""
+    merged = {**base, **changes}
+    for part in ("env", "options"):
+        both = {**(base.get(part) or {}), **(changes.get(part) or {})}
+        merged[part] = {k: v for k, v in both.items() if v is not None}
+    return merged
+
+
+def _parse_option(key: str, o: dict) -> Option:
+    choices = o.get("choices") or {}
+    if isinstance(choices, list):
+        choices = {c: c for c in choices}
+    choices = {_text(k): _text(v) for k, v in choices.items()}
+    if len(choices) > 25:
+        raise ValueError(f"option {key}: Discord allows 25 choices at most")
+    default = _text(o.get("default")) or next(iter(choices), "")
+    if choices and default not in choices:
+        raise ValueError(f"option {key}: default '{default}' is not one of the choices")
+    option = Option(
+        key=str(key),
+        label=str(o.get("label", key)),
+        hint=str(o.get("hint") or ""),
+        default=default,
+        choices=choices,
+        match=str(o.get("match") or r"[^\x00-\x1f\x7f]{1,100}"),
+        required=bool(o.get("required", False)),
+        images={str(k): str(v) for k, v in (o.get("images") or {}).items()},
+        links={str(k): str(v) for k, v in (o.get("links") or {}).items()},
+    )
+    for pattern in (option.match, *option.images, *option.links):
+        re.compile(pattern)
+    return option
+
+
+def _parse_template(key: str, t: dict) -> Template:
+    options = dict(t.get("options") or {})
+    if t.get("player_env"):  # from the first version of the bot
+        options.setdefault(
+            t["player_env"], {"label": "Your Minecraft username", "match": "[A-Za-z0-9_]{3,16}"}
+        )
+    if len(options) > 5:
+        raise ValueError(f"template {key}: Discord forms hold 5 options at most")
+    data = t["data"]
+    if isinstance(data, list):  # several folders: each gets a subfolder with its own name
+        folders = {str(d): str(d).rstrip("/").rpartition("/")[2] for d in data}
+    else:
+        folders = {str(data): ""}
+    if any(not d.startswith("/") or not d.strip("/") or ".." in d for d in folders):
+        raise ValueError(f"template {key}: data must be a folder inside the container")
+    if len(set(folders.values())) != len(folders):
+        raise ValueError(f"template {key}: the data folders need different names")
+    protocols = tuple(t.get("protocols") or ["tcp"])
+    if not set(protocols) <= {"tcp", "udp"}:
+        raise ValueError(f"template {key}: protocols can only be tcp and udp")
+    docker.utils.parse_bytes(str(t["memory"]))
+    mods = None
+    if t.get("mods"):
+        m = t["mods"]
+        mods = ModFolder(
+            folder=str(m["folder"]),
+            files=tuple(str(f).lower() for f in m["files"]),
+            missing_list=m.get("missing_list"),
+            missing_folder=m.get("missing_folder"),
+        )
+        for part in filter(None, (mods.folder, mods.missing_list, mods.missing_folder)):
+            if not re.fullmatch(r"[\w-][\w.-]*", part):
+                raise ValueError(f"template {key}: '{part}' has to be a single name, without slashes")
+    secrets = tuple(str(name) for name in t.get("secrets") or [])
+    if "DISCORD_TOKEN" in secrets:
+        raise ValueError(f"template {key}: the Discord token never goes into a game server")
+    return Template(
+        key=key,
+        label=str(t.get("label", key)),
+        image=str(t["image"]),
+        data=folders,
+        port=int(t["port"]),
+        protocols=protocols,
+        port_pool=str(t["port_pool"]),
+        memory=str(t["memory"]),
+        cpus=float(t.get("cpus", 2)),
+        env={str(k): _text(v) for k, v in (t.get("env") or {}).items()},
+        options=tuple(_parse_option(k, o or {}) for k, o in options.items()),
+        needs_minecraft_eula=bool(t.get("needs_minecraft_eula", False)),
+        no_new_privileges=bool(t.get("no_new_privileges", True)),
+        ready_log=t.get("ready_log"),
+        mods=mods,
+        secrets=secrets,
+    )
 
 
 def parse_config(text: str) -> Config:
     try:
         raw = yaml.safe_load(text) or {}
         pools = {
-            str(name): {int(port): str(addr or "") for port, addr in (ports or {}).items()}
+            str(name): {int(port): _text(addr) for port, addr in (ports or {}).items()}
             for name, ports in (raw.get("port_pools") or {}).items()
         }
         existing = {
-            str(item["container"]): str(item.get("address") or "")
-            for item in raw.get("existing") or []
+            str(item["container"]): _text(item.get("address")) for item in raw.get("existing") or []
         }
         share_ports = raw.get("share_ports", False)
         if not isinstance(share_ports, bool):
             raise ValueError("share_ports must be true or false")
+        mod_uploads = str(raw.get("mod_uploads", "admins"))
+        if mod_uploads not in ("admins", "owners", "nobody"):
+            raise ValueError("mod_uploads must be admins, owners or nobody")
+
+        builtin = yaml.safe_load(BUILTIN.read_text("utf-8"))
+        own = {str(k): v for k, v in (raw.get("templates") or {}).items()}
         templates = {}
-        for key, t in (raw.get("templates") or {}).items():
-            template = Template(
-                key=str(key),
-                label=str(t.get("label", key)),
-                image=str(t["image"]),
-                data=str(t["data"]),
-                port=int(t["port"]),
-                protocols=tuple(t.get("protocols") or ["tcp"]),
-                port_pool=str(t["port_pool"]),
-                memory=str(t["memory"]),
-                cpus=float(t.get("cpus", 2)),
-                env={str(k): _env_value(v) for k, v in (t.get("env") or {}).items()},
-                player_env=t.get("player_env"),
-                needs_minecraft_eula=bool(t.get("needs_minecraft_eula", False)),
-                no_new_privileges=bool(t.get("no_new_privileges", True)),
-                ready_log=t.get("ready_log"),
-            )
-            if template.port_pool not in pools:
+        for key in [*builtin, *(k for k in own if k not in builtin)]:
+            if own.get(key) is False:
+                continue
+            t = own.get(key) or {}
+            if "image" not in t:  # with an image it is a complete game of its own
+                t = _merge(builtin.get(key, {}), t)
+            template = _parse_template(key, t)
+            if template.port_pool in pools:
+                templates[key] = template
+            elif key in own:
                 raise ValueError(f"template {key}: port_pool '{template.port_pool}' does not exist")
-            if not template.data.startswith("/") or template.data == "/":
-                raise ValueError(f"template {key}: data must be a folder inside the container")
-            if not set(template.protocols) <= {"tcp", "udp"}:
-                raise ValueError(f"template {key}: protocols can only be tcp and udp")
-            docker.utils.parse_bytes(template.memory)
-            templates[template.key] = template
+            # A built-in game without a port list is simply not offered.
     except KeyError as exc:
         raise ValueError(f"missing setting: {exc}") from exc
-    except (yaml.YAMLError, AttributeError, TypeError, DockerException) as exc:
+    except (yaml.YAMLError, AttributeError, TypeError, re.error, DockerException) as exc:
         raise ValueError(f"not a valid config: {exc}") from exc
-    return Config(templates, pools, existing, share_ports)
+    return Config(templates, pools, existing, share_ports, mod_uploads)
 
 
 class ConfigFile:
@@ -157,6 +317,7 @@ class Server:
     template: str | None
     container_id: str
     ports: frozenset[int] = frozenset()  # on the Unraid side
+    values: str = "{}"  # what was filled in on the form, as JSON
 
     @property
     def running(self) -> bool:
@@ -238,6 +399,7 @@ class Servers:
                         template=c.labels.get(f"{LABEL}template"),
                         container_id=c.id,
                         ports=host_ports(c),
+                        values=c.labels.get(f"{LABEL}options", "{}"),
                     )
                 )
             elif c.name in cfg.existing:
@@ -367,7 +529,7 @@ class Servers:
 
     def slots(self, template_key: str) -> list[Slot]:
         """The ports a new server can go on right now."""
-        template = self._template(template_key)
+        template = self.template(template_key)
         cfg, servers = self.config.get(), self.list()
         # When sharing, only containers that friends cannot control block a port.
         shareable = {s.container_id for s in servers} if cfg.share_ports else set()
@@ -386,7 +548,7 @@ class Servers:
             if port not in blocked
         ]
 
-    def _template(self, key: str) -> Template:
+    def template(self, key: str) -> Template:
         template = next((t for t in self.templates() if t.key == key), None)
         if template is None:
             raise BotError("That template does not exist. Pick one from the list.")
@@ -397,25 +559,22 @@ class Servers:
         template_key: str,
         name: str,
         owner_id: int,
-        player: str | None = None,
         port: str | None = None,
+        raw: dict[str, str] | None = None,
     ) -> Server:
-        """Without a port, the one with the fewest servers is used."""
-        template = self._template(template_key)
+        """`raw` is the filled-in form. Without a port, the one with the fewest servers is used."""
+        template = self.template(template_key)
+        values = template.clean(raw or {})
         name = name.strip().lower().replace(" ", "-")
         if not NAME_RE.fullmatch(name):
             raise BotError("Names can use letters, numbers and dashes, 2 to 24 characters.")
-        if player and not template.player_env:
-            raise BotError(f"{template.label} does not support setting an admin player here.")
-        if player and not PLAYER_RE.fullmatch(player):
-            raise BotError("That does not look like a Minecraft username.")
 
         # Check first so nobody waits for a download that ends in "no", then again under the lock.
         self._check_can_create(template, name, owner_id, port)
-        self._pull(template.image)
+        self._pull(template.image_for(values))
         with self._lock:
             slot = self._check_can_create(template, name, owner_id, port)
-            return self._create(template, name, owner_id, player, slot.port, start=not slot.running)
+            return self._create(template, name, owner_id, slot.port, values, start=not slot.running)
 
     def _check_can_create(self, template: Template, name: str, owner_id: int, port: str | None) -> Slot:
         servers = self.list()
@@ -456,49 +615,22 @@ class Servers:
                 raise BotError("The game image could not be downloaded. Try again later.") from exc
 
     def _create(
-        self, t: Template, name: str, owner_id: int, player: str | None, port: int, start: bool
+        self, t: Template, name: str, owner_id: int, port: int, values: dict[str, str], start: bool
     ) -> Server:
-        env = {"TZ": self.timezone, **t.env}
-        if t.needs_minecraft_eula:
-            env["EULA"] = "TRUE"
-        if player:
-            env[t.player_env] = player
-
         path = self.folder / name
         path.mkdir()
         container = None
         try:
             os.chown(path, UNRAID_UID, UNRAID_GID)
-            container = self.client.containers.create(
-                t.image,
-                name=PREFIX + name,
-                environment=env,
-                ports={f"{t.port}/{proto}": port for proto in t.protocols},
-                volumes={f"{self.host_folder}/{name}": {"bind": t.data, "mode": "rw"}},
-                mem_limit=t.memory,
-                memswap_limit=t.memory,
-                nano_cpus=int(t.cpus * 1_000_000_000),
-                pids_limit=2048,
-                cap_drop=["NET_RAW"],
-                security_opt=["no-new-privileges:true"] if t.no_new_privileges else [],
-                restart_policy={"Name": "unless-stopped"},
-                tty=True,
-                stdin_open=True,
-                labels={
-                    f"{LABEL}managed": "true",
-                    f"{LABEL}name": name,
-                    f"{LABEL}owner": str(owner_id),
-                    f"{LABEL}template": t.key,
-                    f"{LABEL}port": str(port),
-                },
-            )
+            container = self._new_container(t, name, owner_id, port, values)
             if start:
                 self._start(container.id)
         except Exception as exc:
             if container is not None:
                 container.remove(force=True)
             try:
-                path.rmdir()  # only works while empty, so it can never remove a world
+                for folder in (*path.iterdir(), path):  # rmdir can never remove a world
+                    folder.rmdir()
             except OSError:
                 log.warning("Left the folder %s in place because it is not empty", path)
             if isinstance(exc, APIError):
@@ -507,18 +639,188 @@ class Servers:
             raise
         return self.find(name)
 
-    def check_can_delete(self, name: str, user_id: int, is_admin: bool) -> Server:
+    def _new_container(self, t: Template, name: str, owner_id: int, port: int, values: dict[str, str]):
+        env = {"TZ": self.timezone, **t.env}
+        env |= {name: os.environ[name] for name in t.secrets if os.environ.get(name)}
+        for option in t.options:
+            env |= option.env(values.get(option.key, ""))
+        if t.needs_minecraft_eula:
+            env["EULA"] = "TRUE"
+        volumes = {}
+        for inside, sub in t.data.items():
+            folder = self.folder / name / sub
+            if not folder.exists():
+                folder.mkdir()
+                os.chown(folder, UNRAID_UID, UNRAID_GID)
+            volumes["/".join(filter(None, (self.host_folder, name, sub)))] = {"bind": inside, "mode": "rw"}
+        return self.client.containers.create(
+            t.image_for(values),
+            name=PREFIX + name,
+            environment=env,
+            ports={f"{t.port}/{proto}": port for proto in t.protocols},
+            volumes=volumes,
+            mem_limit=t.memory,
+            memswap_limit=t.memory,
+            nano_cpus=int(t.cpus * 1_000_000_000),
+            pids_limit=2048,
+            cap_drop=["NET_RAW"],
+            security_opt=["no-new-privileges:true"] if t.no_new_privileges else [],
+            restart_policy={"Name": "unless-stopped"},
+            tty=True,
+            stdin_open=True,
+            labels={
+                f"{LABEL}managed": "true",
+                f"{LABEL}name": name,
+                f"{LABEL}owner": str(owner_id),
+                f"{LABEL}template": t.key,
+                f"{LABEL}port": str(port),
+                f"{LABEL}options": json.dumps(values),
+            },
+        )
+
+    # ---- change and delete
+
+    def find_owned(self, name: str, user_id: int, is_admin: bool, action: str) -> Server:
         server = self.find(name)
         if server.owner_id is None:
-            raise BotError("That server was not made by the bot, so only the admin can remove it in Unraid.")
+            raise BotError(f"The bot did not make that server, so only the admin can {action} it in Unraid.")
         if server.owner_id != user_id and not is_admin:
-            raise BotError("Only the person who created it, or an admin, can delete it.")
+            raise BotError(f"Only the person who created it, or an admin, can {action} it.")
         return server
+
+    def current_settings(self, name: str, user_id: int, is_admin: bool) -> tuple[Server, Template, dict]:
+        server = self.find_owned(name, user_id, is_admin, "change")
+        template = self.config.get().templates.get(server.template)
+        if template is None:
+            raise BotError("The template for that server is gone. Ask the admin.")
+        if not template.options:
+            raise BotError(f"{template.label} has no settings to change here.")
+        return server, template, json.loads(server.values)
+
+    def configure(self, name: str, user_id: int, is_admin: bool, raw: dict[str, str]) -> Server:
+        """Builds the container again with new settings. The world, port and owner stay."""
+        _, template, _ = self.current_settings(name, user_id, is_admin)
+        values = template.clean(raw)
+        self._pull(template.image_for(values))
+        with self._lock:
+            server, template, _ = self.current_settings(name, user_id, is_admin)
+            old = self.client.containers.get(server.container_id)
+            port = int(old.labels[f"{LABEL}port"])
+            if server.running:
+                old.stop(timeout=STOP_SECONDS)
+            old.rename(f"{PREFIX}{server.name}-old")
+            try:
+                self._new_container(template, server.name, server.owner_id, port, values)
+            except Exception as exc:
+                old.rename(PREFIX + server.name)
+                if server.running:
+                    old.start()
+                log.error("Could not change %s: %s", server.name, exc)
+                raise BotError("That did not work, so nothing was changed.") from exc
+            old.remove()
+            changed = self.find(server.name)
+            if server.running:
+                self._start(changed.container_id)
+            return self.find(server.name)
+
+    # ---- mods
+
+    def _mods_of(self, name: str, user_id: int | None = None, is_admin: bool = False) -> tuple[Server, ModFolder]:
+        """With a user: only if they may change the mods. Without: for looking."""
+        server = self.find(name)
+        if user_id is not None:
+            server = self.find_owned(name, user_id, is_admin, "change the mods of")
+            allowed = self.config.get().mod_uploads
+            if allowed == "nobody" or (allowed == "admins" and not is_admin):
+                raise BotError("Only an admin can do that here." if allowed == "admins" else "This is turned off.")
+        template = self.config.get().templates.get(server.template)
+        if template is None or template.mods is None:
+            raise BotError(f"The bot does not manage mods for **{server.name}**.")
+        return server, template.mods
+
+    @contextlib.contextmanager
+    def _open_folder(self, server: Server, sub: str = ""):
+        """Games can write to their folder, so never follow a link they may have put there."""
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        base = os.open(self.folder / server.name, flags)
+        try:
+            if not sub:
+                yield base
+                return
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(sub, dir_fd=base)
+                os.chown(sub, UNRAID_UID, UNRAID_GID, dir_fd=base, follow_symlinks=False)
+            try:
+                fd = os.open(sub, flags, dir_fd=base)
+            except OSError as exc:
+                raise BotError("The mods folder of that server is not usable. Ask the admin.") from exc
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+        finally:
+            os.close(base)
+
+    def mods(self, name: str) -> list[str]:
+        server, mods = self._mods_of(name)
+        with self._open_folder(server, mods.folder) as fd:
+            return sorted((f for f in os.listdir(fd) if f.lower().endswith(mods.files)), key=str.lower)
+
+    def missing_mods(self, server: Server) -> list[tuple[str, str]]:
+        """(file, download page) of the mods that the game says it cannot download itself."""
+        template = self.config.get().templates.get(server.template)
+        if template is None or template.mods is None or not template.mods.missing_list:
+            return []
+        try:
+            with self._open_folder(server) as base:
+                fd = os.open(template.mods.missing_list, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=base)
+                with open(fd, "rb") as file:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        return []
+                    text = file.read(200_000).decode("utf-8", "replace")
+        except OSError:
+            return []
+        rows = [re.split(r"\s{2,}", line.strip()) for line in text.splitlines()]
+        return [(r[-2], r[-1]) for r in rows if len(r) >= 2 and r[-1].startswith("https://www.curseforge.com/")]
+
+    def check_upload(self, name: str, user_id: int, is_admin: bool) -> Server:
+        return self._mods_of(name, user_id, is_admin)[0]
+
+    def save_mod(self, name: str, user_id: int, is_admin: bool, filename: str, content: bytes) -> str:
+        server, mods = self._mods_of(name, user_id, is_admin)
+        filename = re.sub(r"[^\w .+()\[\]'!&,-]", "_", filename).strip(" .")[-120:]
+        if not filename.lower().endswith(mods.files) or not content.startswith(b"PK"):
+            raise BotError(f"`{filename}` is not a mod file. This game uses {' or '.join(mods.files)}.")
+        folder = mods.folder
+
+        def plain(text: str) -> str:  # Discord changes some characters in file names
+            return re.sub(r"[^a-z0-9]", "", text.lower())
+
+        for wanted, _ in self.missing_mods(server):
+            if plain(wanted) == plain(filename) and "/" not in wanted:
+                filename, folder = wanted, mods.missing_folder or folder
+        with self._open_folder(server, folder) as fd:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(".upload", dir_fd=fd)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            with open(os.open(".upload", flags, 0o664, dir_fd=fd), "wb") as file:
+                file.write(content)
+                os.fchown(file.fileno(), UNRAID_UID, UNRAID_GID)
+            os.rename(".upload", filename, src_dir_fd=fd, dst_dir_fd=fd)
+        return filename
+
+    def remove_mod(self, name: str, user_id: int, is_admin: bool, filename: str) -> str:
+        server, mods = self._mods_of(name, user_id, is_admin)
+        if filename not in self.mods(name):
+            raise BotError("That mod is not on the server. Pick one from the list.")
+        with self._open_folder(server, mods.folder) as fd:
+            os.unlink(filename, dir_fd=fd)
+        return filename
 
     def delete(self, name: str, user_id: int, is_admin: bool) -> str:
         """Removes the container. The world is moved to _deleted, never erased."""
         with self._lock:
-            server = self.check_can_delete(name, user_id, is_admin)
+            server = self.find_owned(name, user_id, is_admin, "delete")
             container = self.client.containers.get(server.container_id)
             if server.running:
                 container.stop(timeout=STOP_SECONDS)

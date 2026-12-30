@@ -1,0 +1,180 @@
+# Games that come with the bot. This file is replaced on every update, so make your
+# changes in config.yml instead: use the same name there and list only what differs.
+
+minecraft:
+  label: Minecraft
+  image: itzg/minecraft-server
+  data: /data
+  port: 25565
+  port_pool: minecraft
+  memory: 5g          # the most this server can ever use
+  cpus: 3
+  needs_minecraft_eula: true
+  mods: {folder: plugins, files: [.jar]}
+  env:
+    MEMORY: 4G        # keep 1 to 2 GB below "memory"
+    UID: 99
+    GID: 100
+  options: &minecraft-options
+    TYPE:
+      label: Kind of server
+      choices:
+        PAPER: Paper (fast, supports plugins)
+        VANILLA: Vanilla (exactly like the original)
+    VERSION: &version
+      label: Minecraft version
+      hint: LATEST or a version such as 1.21.8. Going back to an older one can break the world.
+      default: LATEST
+      match: 'LATEST|\d+\.\d+(\.\d+)?'
+      images:         # older versions need an older Java
+        '1\.(\d|1[0-6])(\.\d+)?': itzg/minecraft-server:java8
+        '1\.(1[7-9](\.\d+)?|20(\.[0-4])?)': itzg/minecraft-server:java17
+        '1\.(20\.[56]|21(\.\d+)?)': itzg/minecraft-server:java21
+    MODE:
+      label: Game mode
+      choices: {survival: Survival, creative: Creative, adventure: Adventure}
+    DIFFICULTY: &difficulty
+      label: Difficulty
+      choices: {easy: Easy, normal: Normal, hard: Hard, peaceful: Peaceful}
+      default: normal
+    OPS: &ops
+      label: Your Minecraft username
+      hint: Makes you operator, so you can use commands in the game.
+      match: '[A-Za-z0-9_]{3,16}'
+
+minecraft-mods:
+  label: Minecraft with mods
+  image: itzg/minecraft-server
+  data: /data
+  port: 25565
+  port_pool: minecraft
+  memory: 8g
+  cpus: 4
+  needs_minecraft_eula: true
+  secrets: &secrets [CF_API_KEY]
+  mods: {folder: mods, files: [.jar]}
+  env: &modded
+    MEMORY: 6G
+    ALLOW_FLIGHT: true
+    MODRINTH_DOWNLOAD_DEPENDENCIES: required
+    UID: 99
+    GID: 100
+  options:
+    TYPE:
+      label: Mod loader
+      hint: Each mod's page says which loaders it supports.
+      choices: {FABRIC: Fabric, NEOFORGE: NeoForge, FORGE: Forge}
+    VERSION: *version
+    MODS: &mods
+      label: Mods
+      hint: Links from modrinth.com or curseforge.com, one per line. They must fit the version.
+      links:          # what a line may look like -> the variable it goes into
+        'https://modrinth\.com/(?:mod|plugin|datapack)/([\w-]+)(?:/version/([\w.+-]+))?(?:/.*)?': MODRINTH_PROJECTS
+        'https://www\.curseforge\.com/minecraft/mc-mods/([\w-]+)(?:/files/(\d+))?(?:/.*)?': CURSEFORGE_FILES
+        '([\w-]+)': MODRINTH_PROJECTS
+    DIFFICULTY: *difficulty
+    OPS: *ops
+
+minecraft-curseforge:
+  label: Minecraft modpack (CurseForge)
+  image: itzg/minecraft-server
+  data: /data
+  port: 25565
+  port_pool: minecraft
+  memory: 8g
+  cpus: 4
+  needs_minecraft_eula: true
+  secrets: *secrets
+  mods:
+    folder: mods
+    files: [.jar]
+    missing_list: MODS_NEED_DOWNLOAD.txt   # mods that have to be downloaded by hand
+    missing_folder: downloads
+  env:
+    <<: *modded
+    TYPE: AUTO_CURSEFORGE
+    CF_DOWNLOADS_REPO: /data/downloads
+  options:
+    CF_PAGE_URL:
+      label: Link to the modpack
+      hint: For example https://www.curseforge.com/minecraft/modpacks/all-the-mods-8
+      required: true
+      match: 'https://www\.curseforge\.com/minecraft/modpacks/[\w-]+(/files/\d+)?/?'
+    JAVA: &java
+      label: Minecraft version the pack is for
+      hint: The pack's page shows it. This picks the right Java.
+      choices:
+        '21': 1.20.5 to 1.21.11
+        '17': 1.17 to 1.20.4
+        '8': 1.16.5 or older
+        '25': Newer than 1.21.11
+      images:
+        '21': itzg/minecraft-server:java21
+        '17': itzg/minecraft-server:java17
+        '8': itzg/minecraft-server:java8
+        '25': itzg/minecraft-server:java25
+    MODS: &extra-mods
+      <<: *mods
+      label: Extra mods (optional)
+    DIFFICULTY: *difficulty
+    OPS: *ops
+
+minecraft-modrinth:
+  label: Minecraft modpack (Modrinth)
+  image: itzg/minecraft-server
+  data: /data
+  port: 25565
+  port_pool: minecraft
+  memory: 8g
+  cpus: 4
+  needs_minecraft_eula: true
+  secrets: *secrets
+  mods: {folder: mods, files: [.jar]}
+  env:
+    <<: *modded
+    TYPE: MODRINTH
+  options:
+    MODRINTH_MODPACK:
+      label: Link to the modpack
+      hint: For example https://modrinth.com/modpack/cobblemon-fabric
+      required: true
+      match: 'https://modrinth\.com/modpack/[\w-]+(/version/[\w.+-]+)?/?'
+    JAVA: *java
+    MODS: *extra-mods
+    DIFFICULTY: *difficulty
+    OPS: *ops
+
+vintage-story:
+  label: Vintage Story
+  image: ghcr.io/merevge/vintagestory-server
+  data: /data
+  port: 42420
+  protocols: [tcp, udp]
+  port_pool: vintagestory
+  memory: 6g
+  cpus: 3
+  mods: {folder: Mods, files: [.zip]}
+  env:
+    VS_WHITELIST_MODE: 1   # 1 = everyone may join, 2 = only players on the whitelist
+    PUID: 99
+    PGID: 100
+  options:
+    VS_VERSION:
+      label: Game version
+      hint: Leave empty for the newest, or type one such as 1.21.5.
+      match: '1\.(19|2\d)\.\d+(-(rc|pre)\.\d+)?'
+      images:              # older versions need an older .NET
+        '1\.(19|20)\..*': ghcr.io/merevge/vintagestory-server:dotnet7
+        '1\.21\..*': ghcr.io/merevge/vintagestory-server:dotnet8
+    VS_MODS:
+      label: Mods
+      hint: Mod IDs from mods.vintagestory.at, one per line. Mods they depend on come along.
+      links:
+        'https://mods\.vintagestory\.at/([\w-]+)/?': VS_MODS
+        '([\w-]+@[\w.-]+|[\w-]+)': VS_MODS
+    VS_PASSWORD:
+      label: Password to join (optional)
+    VS_MAX_CLIENTS:
+      label: Most players at once
+      default: 16
+      match: '[1-9]\d?'

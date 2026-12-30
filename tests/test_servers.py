@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import servers as mod
 from servers import BotError, ConfigFile, PortBusy, Servers, parse_config
 
-CONFIG = """
+CONFIG = r"""
 existing:
   - {container: gbtest-allowed, address: old.example:1}
 port_pools:
@@ -28,8 +28,13 @@ templates:
     memory: 64m
     cpus: 0.5
     needs_minecraft_eula: true
-    player_env: OPS
     env: {TYPE: PAPER, FLAG: true}
+    secrets: [CF_API_KEY]
+    mods: {folder: mods, files: [.jar], missing_list: NEED.txt, missing_folder: downloads}
+    options:
+      OPS: {label: Your name, match: '[A-Za-z0-9_]{3,16}'}
+      MODE: {label: Mode, choices: {survival: Survival, creative: Creative}}
+      VERSION: {label: Version, default: LATEST, match: 'LATEST|[\d.]+', images: {'1\.8.*': 'busybox:old'}}
   slow:
     label: Slow game
     image: busybox:1
@@ -80,7 +85,7 @@ def world(client, tmp_path, monkeypatch):
 
 def test_created_container_is_locked_down(world, client):
     s = world()
-    made = s.create("fake", "My World", ALICE, "Steve_1")
+    made = s.create("fake", "My World", ALICE, raw={"OPS": "Steve_1", "MODE": "creative"})
     assert (made.name, made.address, made.status) == ("my-world", "a.example:1", "running")
     c = client.containers.get("game-my-world")
     host = c.attrs["HostConfig"]
@@ -95,7 +100,7 @@ def test_created_container_is_locked_down(world, client):
         "25565/udp": "39570",
     }
     env = c.attrs["Config"]["Env"]
-    assert {"EULA=TRUE", "OPS=Steve_1", "TYPE=PAPER", "FLAG=true"} <= set(env)
+    assert {"EULA=TRUE", "OPS=Steve_1", "MODE=creative", "VERSION=LATEST", "TYPE=PAPER", "FLAG=true"} <= set(env)
     stat = (world.games / "my-world").stat()
     assert (stat.st_uid, stat.st_gid) == (99, 100)
 
@@ -120,7 +125,7 @@ def test_existing_container_start_stop_but_never_delete(world, client):
         s.stop("gbtest-allowed")
     s.start("gbtest-allowed")
     assert s.find("gbtest-allowed").running
-    with pytest.raises(BotError, match="not made by the bot"):
+    with pytest.raises(BotError, match="did not make that server"):
         s.delete("gbtest-allowed", ALICE, True)
     assert client.containers.get("gbtest-allowed")
 
@@ -132,14 +137,18 @@ def test_bad_names(world, name):
     assert list(world.games.iterdir()) == []
 
 
-def test_bad_player_and_template(world):
+def test_bad_form_and_template(world):
     s = world()
-    with pytest.raises(BotError, match="username"):
-        s.create("fake", "ok", ALICE, "a,b")
-    with pytest.raises(BotError, match="does not support"):
-        s.create("slow", "ok", ALICE, "Steve")
+    for raw, text in (
+        ({"OPS": "a,b"}, "Your name.*look right"),
+        ({"MODE": "hacker"}, "Mode.*one of the choices"),
+        ({"VERSION": "1.8\nX=1"}, "Version"),
+    ):
+        with pytest.raises(BotError, match=text):
+            s.create("fake", "ok", ALICE, raw=raw)
     with pytest.raises(BotError, match="template"):
         s.create("nope", "ok", ALICE)
+    assert list(world.games.iterdir()) == []
 
 
 def test_eula_hides_minecraft(world):
@@ -363,9 +372,220 @@ def test_share_ports_must_be_a_switch():
         parse_config("share_ports: maybe")
 
 
+def env_of(client, name):
+    return dict(e.split("=", 1) for e in client.containers.get(name).attrs["Config"]["Env"])
+
+
+def test_changing_settings_keeps_everything_else(world, client):
+    client.images.get("busybox:1").tag("busybox", "old")
+    s = world()
+    before = s.create("fake", "one", ALICE, raw={"OPS": "Steve_1"})
+    (world.games / "one" / "level.dat").write_text("precious")
+    with pytest.raises(BotError, match="Only the person"):
+        s.configure("one", BOB, False, {})
+    assert s.current_settings("one", ALICE, False)[2]["OPS"] == "Steve_1"
+
+    after = s.configure("one", ALICE, False, {"MODE": "creative", "VERSION": "1.8.9", "OPS": ""})
+    assert after.running and after.container_id != before.container_id
+    assert (after.ports, after.owner_id, after.address) == (before.ports, ALICE, before.address)
+    env = env_of(client, "game-one")
+    assert env["MODE"] == "creative" and "OPS" not in env
+    assert client.containers.get("game-one").attrs["Config"]["Image"] == "busybox:old"
+    assert (world.games / "one" / "level.dat").read_text() == "precious"
+    assert [c.name for c in client.containers.list(all=True) if "game-one" in c.name] == ["game-one"]
+
+    s.stop("one")
+    assert not s.configure("one", BOB, True, {}).running  # a stopped server stays stopped
+
+
+def test_failed_change_puts_the_old_server_back(world, monkeypatch):
+    s = world()
+    before = s.create("fake", "one", ALICE)
+
+    def broken(*_):
+        raise docker.errors.APIError("no")
+
+    monkeypatch.setattr(s, "_new_container", broken)
+    with pytest.raises(BotError, match="nothing was changed"):
+        s.configure("one", ALICE, False, {"MODE": "creative"})
+    now = s.find("one")
+    assert now.running and now.container_id == before.container_id
+
+
+def test_curseforge_key_is_passed_only_where_asked(world, client, monkeypatch):
+    monkeypatch.setenv("CF_API_KEY", "$2a$10$abc")
+    monkeypatch.setenv("DISCORD_TOKEN", "top-secret")
+    s = world()
+    s.create("fake", "one", ALICE)
+    s.create("slow", "two", ALICE)
+    assert env_of(client, "game-one")["CF_API_KEY"] == "$2a$10$abc"
+    assert "CF_API_KEY" not in env_of(client, "game-two")
+    assert "top-secret" not in str(client.containers.get("game-one").attrs)
+    with pytest.raises(ValueError, match="Discord token"):
+        parse_config(CONFIG.replace("[CF_API_KEY]", "[DISCORD_TOKEN]"))
+
+
+JAR = b"PK\x03\x04 pretend"
+
+
+def test_mod_upload_rights(world):
+    s = world()
+    s.create("fake", "one", ALICE)
+    with pytest.raises(BotError, match="Only an admin"):  # the default
+        s.save_mod("one", ALICE, False, "a.jar", JAR)
+    s.save_mod("one", BOB, True, "a.jar", JAR)
+    world.path.write_text("mod_uploads: owners" + CONFIG)
+    s.save_mod("one", ALICE, False, "b.jar", JAR)
+    with pytest.raises(BotError, match="Only the person"):
+        s.save_mod("one", BOB, False, "c.jar", JAR)
+    world.path.write_text("mod_uploads: nobody" + CONFIG)
+    with pytest.raises(BotError, match="turned off"):
+        s.save_mod("one", BOB, True, "c.jar", JAR)
+    assert s.mods("one") == ["a.jar", "b.jar"]
+    with pytest.raises(BotError, match="does not manage mods"):
+        s.mods("gbtest-allowed")
+
+
+def test_mod_files_are_checked(world):
+    s = world()
+    s.create("fake", "one", ALICE)
+    for name, content in (("a.sh", JAR), ("a.jar", b"#!/bin/sh"), ("a.jar.exe", JAR), ("jar", JAR), ("", JAR)):
+        with pytest.raises(BotError, match="not a mod file"):
+            s.save_mod("one", ALICE, True, name, content)
+    assert "/" not in s.save_mod("one", ALICE, True, "../../evil.jar", JAR)
+    s.save_mod("one", ALICE, True, "Cool Mod [1.2]+x.jar", JAR)
+    file = world.games / "one" / "mods" / "Cool Mod [1.2]+x.jar"
+    assert file.read_bytes() == JAR and (file.stat().st_uid, file.stat().st_gid) == (99, 100)
+    s.save_mod("one", ALICE, True, "Cool Mod [1.2]+x.jar", JAR + b"2")  # an update
+    assert file.read_bytes() == JAR + b"2"
+    assert not list(world.games.glob("*.jar")) and not list(world.games.parent.glob("*.jar"))
+    for bad in ("../../config.yml", "nope.jar"):
+        with pytest.raises(BotError, match="not on the server"):
+            s.remove_mod("one", ALICE, True, bad)
+    s.remove_mod("one", ALICE, True, "Cool Mod [1.2]+x.jar")
+    assert len(s.mods("one")) == 1
+
+
+def test_a_game_cannot_trick_the_bot_with_links(world, tmp_path):
+    s = world()
+    s.create("fake", "one", ALICE)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.jar").write_text("private")
+    (world.games / "one" / "mods").symlink_to(outside)
+    for action in (lambda: s.mods("one"), lambda: s.save_mod("one", ALICE, True, "y.jar", JAR)):
+        with pytest.raises(BotError, match="not usable"):
+            action()
+    (world.games / "one" / "mods").unlink()
+    (world.games / "one" / "mods").mkdir()
+    (world.games / "one" / "mods" / "x.jar").symlink_to(outside / "x.jar")
+    s.save_mod("one", ALICE, True, "x.jar", JAR)
+    assert (outside / "x.jar").read_text() == "private"
+    server = s.find("one")
+    (world.games / "one" / "NEED.txt").symlink_to(outside / "x.jar")
+    assert s.missing_mods(server) == []
+    (world.games / "one" / "NEED.txt").unlink()
+    os.mkfifo(world.games / "one" / "NEED.txt")
+    assert s.missing_mods(server) == []
+
+
+def test_mods_that_need_a_manual_download(world):
+    s = world()
+    s.create("fake", "one", ALICE)
+    page = "https://www.curseforge.com/minecraft/mc-mods/cool/download/123"
+    (world.games / "one" / "NEED.txt").write_text(
+        "Mod          Version Name       Filename              Download page\n"
+        "===========  =================  ====================  =============\n"
+        f"Cool Mod     Cool Mod (1.2)     Cool Mod (1.2)+b.jar  {page}\n"
+    )
+    assert s.missing_mods(s.find("one")) == [("Cool Mod (1.2)+b.jar", page)]
+    # Discord turned the name into something else; it still ends up where the installer looks.
+    assert s.save_mod("one", ALICE, True, "Cool_Mod_1.2b.jar", JAR) == "Cool Mod (1.2)+b.jar"
+    assert (world.games / "one" / "downloads" / "Cool Mod (1.2)+b.jar").exists()
+    assert s.mods("one") == []
+
+
+def test_several_data_folders(world, client):
+    world.path.write_text(CONFIG.replace("data: /data\n    port: 42420", "data: [/srv/game, /srv/steam]\n    port: 42420"))
+    s = world()
+    s.create("slow", "one", ALICE)
+    mounts = {m["Destination"]: m["Source"] for m in client.containers.get("game-one").attrs["Mounts"]}
+    assert mounts == {
+        "/srv/game": str(world.games / "one" / "game"),
+        "/srv/steam": str(world.games / "one" / "steam"),
+    }
+
+
+POOLS = "port_pools: {minecraft: {1: a}, vintagestory: {2: b}}\n"
+
+
+def test_built_in_games_can_be_changed_and_hidden():
+    cfg = parse_config(POOLS + "templates: {vintage-story: false, minecraft: {memory: 9g, env: {MEMORY: 8G}}}")
+    assert "vintage-story" not in cfg.templates
+    t = cfg.templates["minecraft"]
+    assert (t.memory, t.env["MEMORY"], t.env["UID"], len(t.options)) == ("9g", "8G", "99", 5)
+    assert set(parse_config("port_pools: {vintagestory: {2: b}}").templates) == {"vintage-story"}
+
+
+def test_a_complete_game_does_not_mix_with_a_built_in_one():
+    cfg = parse_config(
+        POOLS + "templates: {vintage-story: {image: x, data: /d, port: 1, port_pool: vintagestory, memory: 1g}}"
+    )
+    assert cfg.templates["vintage-story"].options == () and cfg.templates["vintage-story"].env == {}
+
+
+def test_config_from_the_first_version_still_works():
+    cfg = parse_config(
+        POOLS + "templates: {old: {image: x, data: /data, port: 1, port_pool: minecraft, memory: 1g, player_env: OPS}}"
+    )
+    assert [o.key for o in cfg.templates["old"].options] == ["OPS"]
+
+
+@pytest.mark.parametrize(
+    "version,tag",
+    [("1.7.10", "java8"), ("1.12.2", "java8"), ("1.16.5", "java8"), ("1.17", "java17"), ("1.20.1", "java17")]
+    + [("1.20.4", "java17"), ("1.20.6", "java21"), ("1.21", "java21"), ("1.21.11", "java21")]
+    + [("26.1", "itzg/minecraft-server"), ("LATEST", "itzg/minecraft-server")],
+)
+def test_minecraft_version_picks_java(version, tag):
+    t = parse_config(POOLS).templates["minecraft-mods"]
+    assert t.image_for(t.clean({"VERSION": version})).split(":")[-1] == tag
+
+
+def test_mod_links_go_to_the_right_place():
+    t = parse_config(POOLS).templates["minecraft-mods"]
+    text = (
+        "https://modrinth.com/mod/sodium?x=1, lithium\n"
+        "https://www.curseforge.com/minecraft/mc-mods/jei/files/4593548\n"
+        "https://modrinth.com/mod/iris/version/1.8.1+mc1.21\n"
+        "https://www.curseforge.com/minecraft/mc-mods/create/screenshots\nlithium"
+    )
+    values = t.clean({"MODS": text})
+    mods = next(o for o in t.options if o.key == "MODS")
+    assert mods.env(values["MODS"]) == {
+        "MODRINTH_PROJECTS": "sodium,lithium,iris:1.8.1+mc1.21",
+        "CURSEFORGE_FILES": "jei:4593548,create",
+    }
+    assert t.clean(values) == values  # opening the form again changes nothing
+    assert mods.env("") == {"MODRINTH_PROJECTS": "", "CURSEFORGE_FILES": ""}
+    for bad in ("http://evil.com/x.jar", "@/etc/passwd", "../x", "https://modrinth.com.evil.com/mod/x"):
+        with pytest.raises(BotError, match="recognise"):
+            t.clean({"MODS": bad})
+
+
 def test_shipped_config_is_valid():
     text = (Path(__file__).parents[1] / "config.default.yml").read_text()
     cfg = parse_config(text)
-    assert set(cfg.templates) == {"minecraft-paper", "minecraft-vanilla", "vintage-story"}
+    assert set(cfg.templates) == {
+        "minecraft",
+        "minecraft-mods",
+        "minecraft-curseforge",
+        "minecraft-modrinth",
+        "vintage-story",
+    }
     assert sum(len(p) for p in cfg.pools.values()) == 4
-    assert cfg.share_ports is False
+    assert cfg.share_ports is False and cfg.mod_uploads == "admins"
+    for t in cfg.templates.values():
+        assert len(t.options) <= 5
+        for o in t.options:
+            assert len(o.label) <= 45 and len(o.hint) <= 100, o

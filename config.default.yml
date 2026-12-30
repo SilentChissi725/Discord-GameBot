@@ -24,54 +24,27 @@ port_pools:
     42430: ""
     42431: ""
 
-# What friends can pick in /create.
-templates:
-  minecraft-paper:
-    label: Minecraft (Paper, supports plugins)
-    image: itzg/minecraft-server
-    data: /data
-    port: 25565
-    port_pool: minecraft
-    memory: 5g          # the most this server can ever use
-    cpus: 3
-    needs_minecraft_eula: true
-    player_env: OPS     # makes "minecraft_name" an operator
-    env:
-      TYPE: PAPER
-      VERSION: LATEST   # or a fixed version such as "1.21.8"
-      MEMORY: 4G        # keep about 1 GB below "memory"
-      UID: 99
-      GID: 100
+# Who may upload and remove mod files in Discord: admins, owners or nobody.
+# owners = everyone, for the servers they made. A mod is a program that runs on
+# your machine, so only choose this if you trust everyone with the role.
+mod_uploads: admins
 
-  minecraft-vanilla:
-    label: Minecraft (Vanilla)
-    image: itzg/minecraft-server
-    data: /data
-    port: 25565
-    port_pool: minecraft
-    memory: 5g
-    cpus: 3
-    needs_minecraft_eula: true
-    player_env: OPS
-    env:
-      TYPE: VANILLA
-      VERSION: LATEST
-      MEMORY: 4G
-      UID: 99
-      GID: 100
-
-  vintage-story:
-    label: Vintage Story
-    image: ghcr.io/ich777/vintagestory
-    data: /vintagestory
-    port: 42420
-    protocols: [tcp, udp]
-    port_pool: vintagestory
-    memory: 6g
-    cpus: 3
-    ready_log: Dedicated Server now running on Port
-    no_new_privileges: false   # this image uses "screen", which needs it off
-    env:
-      VS_CHANNEL: stable
-      UID: 99
-      GID: 100
+# Minecraft and Vintage Story come with the bot, so this can stay empty.
+# Use it to change a built-in game or to add your own. The README explains every setting.
+templates: {}
+#templates:
+#  minecraft:             # change only what you want to be different
+#    memory: 9g
+#    env: {MEMORY: 8G, MAX_PLAYERS: 10}
+#
+#  vintage-story: false   # hide a game
+#
+#  my-game:               # add a game, with values from its page in Unraid's Apps
+#    label: My Game
+#    image: someone/my-game
+#    data: /data
+#    port: 7777
+#    protocols: [udp]
+#    port_pool: mygame    # needs its own list under port_pools
+#    memory: 6g
+#    env: {SERVER_PASSWORD: secret}

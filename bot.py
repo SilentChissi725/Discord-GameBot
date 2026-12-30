@@ -10,17 +10,19 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from typing import Awaitable, Callable
 
 import discord
 import docker
 from discord import app_commands
 
-from servers import BotError, ConfigFile, PortBusy, Server, Servers, Slot, find_host_folder
+from servers import BotError, ConfigFile, Option, PortBusy, Server, Servers, Slot, find_host_folder
 
 log = logging.getLogger("gamebot")
 
 CONFIG = Path("/config/config.yml")
 GAMES = Path("/games")
+MAX_MOD_BYTES = 100 * 1024 * 1024
 WATCH_SECONDS = 12 * 60  # Discord allows follow-up messages for 15 minutes
 ICONS = {"running": "🟢", "starting": "🟡", "restarting": "🟠", "paused": "⏸️"}
 
@@ -31,6 +33,16 @@ def explain(error: Exception) -> str:
         return f"❌ {error}"
     log.error("Command failed", exc_info=error)
     return "❌ Something went wrong. The admin can see details in the bot log."
+
+
+async def answer_error(interaction: discord.Interaction, error: Exception) -> None:
+    text = explain(error)
+    if interaction.type is discord.InteractionType.autocomplete:
+        return
+    if interaction.response.is_done():
+        await interaction.edit_original_response(content=text, view=None)
+    else:
+        await interaction.response.send_message(text, ephemeral=True)
 
 
 class Tree(app_commands.CommandTree):
@@ -46,13 +58,7 @@ class Tree(app_commands.CommandTree):
         return False
 
     async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
-        text = explain(getattr(error, "original", error))
-        if interaction.type is discord.InteractionType.autocomplete:
-            return
-        if interaction.response.is_done():
-            await interaction.edit_original_response(content=text, view=None)
-        else:
-            await interaction.response.send_message(text, ephemeral=True)
+        await answer_error(interaction, getattr(error, "original", error))
 
 
 class GameBot(discord.Client):
@@ -130,6 +136,10 @@ class GameBot(discord.Client):
                 break
             else:
                 steady = 0
+                missing = await asyncio.to_thread(self.servers.missing_mods, server)
+                if missing:
+                    text = missing_text(server, missing)
+                    break
                 if time.monotonic() - began > 120:
                     text = f"⚠️ **{server.name}** keeps restarting. Ask the admin to check its log."
                     break
@@ -141,6 +151,109 @@ class GameBot(discord.Client):
 
 def where(server: Server) -> str:
     return f"Join at `{server.address}`" if server.address else "Ask the admin for the address."
+
+
+class OptionsForm(discord.ui.Modal):
+    """The pop-up form. Its fields come from the template's options."""
+
+    def __init__(
+        self,
+        title: str,
+        options: tuple[Option, ...],
+        values: dict[str, str],
+        done: Callable[[discord.Interaction, dict[str, str]], Awaitable[None]],
+    ):
+        super().__init__(title=title[:45], timeout=15 * 60)
+        self.done = done
+        self.fields: dict[str, discord.ui.Select | discord.ui.TextInput] = {}
+        for option in options:
+            value = values.get(option.key, option.default)
+            if option.choices:
+                if value not in option.choices:
+                    value = option.default
+                field = discord.ui.Select(
+                    options=[
+                        discord.SelectOption(label=text[:100], value=key, default=key == value)
+                        for key, text in option.choices.items()
+                    ]
+                )
+            else:
+                field = discord.ui.TextInput(
+                    default=value or None,
+                    required=option.required,
+                    max_length=4000 if option.links else 200,
+                    style=discord.TextStyle.paragraph if option.links else discord.TextStyle.short,
+                )
+            self.fields[option.key] = field
+            self.add_item(
+                discord.ui.Label(text=option.label[:45], description=option.hint[:100] or None, component=field)
+            )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.done(
+            interaction,
+            {
+                key: field.values[0] if isinstance(field, discord.ui.Select) else field.value
+                for key, field in self.fields.items()
+            },
+        )
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await answer_error(interaction, error)
+
+
+class UploadForm(discord.ui.Modal, title="Upload mods"):
+    files = discord.ui.Label(
+        text="Mod files",
+        description="Up to 10 at once. Uploading a file with the same name replaces it.",
+        component=discord.ui.FileUpload(min_values=1, max_values=10),
+    )
+
+    def __init__(self, bot: GameBot, server: str, admin: bool):
+        super().__init__(timeout=15 * 60)
+        self.bot, self.server, self.admin = bot, server, admin
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        lines = []
+        for file in self.files.component.values:
+            # "title" keeps the real name when Discord had to change it
+            name = f"{file.title}{Path(file.filename).suffix}" if file.title else file.filename
+            try:
+                if file.size > MAX_MOD_BYTES:
+                    raise BotError(f"`{name}` is too big.")
+                saved = await asyncio.to_thread(
+                    self.bot.servers.save_mod,
+                    self.server,
+                    interaction.user.id,
+                    self.admin,
+                    name,
+                    await file.read(),
+                )
+            except Exception as exc:
+                lines.append(explain(exc))
+            else:
+                log.info("%s (%s) uploaded %s to %s", interaction.user, interaction.user.id, saved, self.server)
+                lines.append(f"✅ `{saved}`")
+        lines.append(f"Use `/restart` on **{self.server}** to load them.")
+        await interaction.edit_original_response(content="\n".join(lines)[:2000])
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await answer_error(interaction, error)
+
+
+def missing_text(server: Server, missing: list[tuple[str, str]]) -> str:
+    lines = [
+        f"📦 **{server.name}** needs {len(missing)} mod(s) that CurseForge only lets people download by hand.",
+        "Download each one, add them with `/mod-upload`, then use `/restart`.",
+    ]
+    for file, page in missing:
+        line = f"- [{file}](<{page}>)"
+        if sum(len(x) + 1 for x in lines) + len(line) > 1800:
+            lines.append("- …and more. They are listed again after the next restart.")
+            break
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def slot_label(slot: Slot) -> str:
@@ -274,39 +387,102 @@ def add_commands(bot: GameBot) -> None:
         await interaction.edit_original_response(content=f"🟡 Restarting **{found.name}**…")
         await bot.announce_when_ready(interaction, found)
 
-    @tree.command(name="create", description="Make a new game server from a template", guild=bot.guild)
+    @tree.command(name="create", description="Make a new game server", guild=bot.guild)
     @app_commands.describe(
         template="Which game",
         name="Letters, numbers and dashes",
         port="Which address to use. Leave empty to let the bot pick",
-        minecraft_name="Minecraft only: your username, to make you operator",
     )
     @app_commands.autocomplete(template=templates, port=ports)
     async def create(
-        interaction: discord.Interaction,
-        template: str,
-        name: str,
-        port: str | None = None,
-        minecraft_name: str | None = None,
+        interaction: discord.Interaction, template: str, name: str, port: str | None = None
     ) -> None:
-        await interaction.response.defer()
-        found = await asyncio.to_thread(
-            servers.create, template, name, interaction.user.id, minecraft_name, port
-        )
-        note(interaction, f"created {found.name} from {template}")
-        if not found.running:
+        async def make(answer: discord.Interaction, raw: dict[str, str]) -> None:
+            chosen.clean(raw)  # a typing mistake is answered privately, before anything is posted
+            await answer.response.defer()
+            found = await asyncio.to_thread(servers.create, template, name, answer.user.id, port, raw)
+            note(answer, f"created {found.name} from {template}")
+            if found.running:
+                await answer.edit_original_response(
+                    content=f"🟡 Created **{found.name}**. The first start downloads the game, "
+                    "so give it a few minutes. `/settings` changes it later."
+                )
+                await bot.announce_when_ready(answer, found)
+                return
             holder = await asyncio.to_thread(servers.port_holder, found)
             if holder:
-                await bot.offer_switch(interaction, found, holder, f"✅ Created **{found.name}**. ")
+                await bot.offer_switch(answer, found, holder, f"✅ Created **{found.name}**. ")
             else:
-                await interaction.edit_original_response(
+                await answer.edit_original_response(
                     content=f"✅ Created **{found.name}**. Use `/start` to turn it on."
                 )
-            return
-        await interaction.edit_original_response(
-            content=f"🟡 Created **{found.name}**. The first start downloads the game, so give it a few minutes."
+
+        chosen = await asyncio.to_thread(servers.template, template)
+        if chosen.options:
+            await interaction.response.send_modal(OptionsForm(chosen.label, chosen.options, {}, make))
+        else:
+            await make(interaction, {})
+
+    @tree.command(name="settings", description="Change a server you created", guild=bot.guild)
+    @app_commands.describe(server="Which server")
+    @app_commands.autocomplete(server=names)
+    async def settings(interaction: discord.Interaction, server: str) -> None:
+        admin = bot.is_admin(interaction)
+
+        async def save(answer: discord.Interaction, raw: dict[str, str]) -> None:
+            template.clean(raw)
+            await answer.response.defer()
+            await answer.edit_original_response(content=f"🟠 Changing **{found.name}**…")
+            changed = await asyncio.to_thread(servers.configure, found.name, answer.user.id, admin, raw)
+            note(answer, f"changed the settings of {found.name}")
+            if changed.running:
+                await answer.edit_original_response(content=f"🟡 Restarting **{found.name}** with the new settings…")
+                await bot.announce_when_ready(answer, changed)
+            else:
+                await answer.edit_original_response(content=f"✅ Saved. `/start` **{found.name}** to use it.")
+
+        found, template, values = await asyncio.to_thread(
+            servers.current_settings, server, interaction.user.id, admin
         )
-        await bot.announce_when_ready(interaction, found)
+        await interaction.response.send_modal(OptionsForm(found.name, template.options, values, save))
+
+    async def mod_names(interaction: discord.Interaction, typed: str) -> list[app_commands.Choice[str]]:
+        try:
+            found = await asyncio.to_thread(servers.mods, getattr(interaction.namespace, "server", None) or "")
+        except BotError:
+            return []
+        fitting = [m for m in found if typed.lower() in m.lower() and len(m) <= 100]
+        return [app_commands.Choice(name=m, value=m) for m in fitting][:25]
+
+    @tree.command(name="mods", description="Show the mods on a server", guild=bot.guild)
+    @app_commands.describe(server="Which server")
+    @app_commands.autocomplete(server=names)
+    async def mods(interaction: discord.Interaction, server: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        found = await asyncio.to_thread(servers.mods, server)
+        text = f"**{len(found)} mods**\n" + "\n".join(f"- `{m}`" for m in found) if found else "No mods yet."
+        await interaction.edit_original_response(content=text if len(text) <= 2000 else text[:1990] + "`…")
+
+    @tree.command(name="mod-upload", description="Add mod files to a server", guild=bot.guild)
+    @app_commands.describe(server="Which server")
+    @app_commands.autocomplete(server=names)
+    async def mod_upload(interaction: discord.Interaction, server: str) -> None:
+        admin = bot.is_admin(interaction)
+        found = await asyncio.to_thread(servers.check_upload, server, interaction.user.id, admin)
+        await interaction.response.send_modal(UploadForm(bot, found.name, admin))
+
+    @tree.command(name="mod-remove", description="Remove a mod file from a server", guild=bot.guild)
+    @app_commands.describe(server="Which server", mod="Which mod")
+    @app_commands.autocomplete(server=names, mod=mod_names)
+    async def mod_remove(interaction: discord.Interaction, server: str, mod: str) -> None:
+        await interaction.response.defer()
+        gone = await asyncio.to_thread(
+            servers.remove_mod, server, interaction.user.id, bot.is_admin(interaction), mod
+        )
+        note(interaction, f"removed {gone} from {server}")
+        await interaction.edit_original_response(
+            content=f"🗑️ Removed `{gone}`. Use `/restart` to apply it. Mods from the `/settings` list come back, so remove them there."
+        )
 
     @tree.command(name="delete", description="Delete a server you created", guild=bot.guild)
     @app_commands.describe(server="Which server")
@@ -314,7 +490,7 @@ def add_commands(bot: GameBot) -> None:
     async def delete(interaction: discord.Interaction, server: str) -> None:
         await interaction.response.defer(ephemeral=True)
         admin = bot.is_admin(interaction)
-        found = await asyncio.to_thread(servers.check_can_delete, server, interaction.user.id, admin)
+        found = await asyncio.to_thread(servers.find_owned, server, interaction.user.id, admin, "delete")
         await interaction.edit_original_response(
             content=f"Delete **{found.name}**? This frees its slot. The world is kept in a backup folder.",
             view=ConfirmDelete(bot, found.name, interaction.user.id, admin),
