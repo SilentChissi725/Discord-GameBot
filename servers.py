@@ -37,6 +37,14 @@ class BotError(Exception):
     """A problem whose text is safe to show in Discord."""
 
 
+class PortBusy(BotError):
+    """Another listed server is running on the same shared port. Discord can offer to switch."""
+
+    def __init__(self, server: Server, holder: Server):
+        super().__init__(f"**{holder.name}** is running on the port that **{server.name}** shares with it.")
+        self.server, self.holder = server, holder
+
+
 # ---------------------------------------------------------------- config
 
 
@@ -63,6 +71,7 @@ class Config:
     templates: dict[str, Template]
     pools: dict[str, dict[int, str]]
     existing: dict[str, str]  # container name -> address
+    share_ports: bool
 
 
 def _env_value(value) -> str:
@@ -80,6 +89,9 @@ def parse_config(text: str) -> Config:
             str(item["container"]): str(item.get("address") or "")
             for item in raw.get("existing") or []
         }
+        share_ports = raw.get("share_ports", False)
+        if not isinstance(share_ports, bool):
+            raise ValueError("share_ports must be true or false")
         templates = {}
         for key, t in (raw.get("templates") or {}).items():
             template = Template(
@@ -110,7 +122,7 @@ def parse_config(text: str) -> Config:
         raise ValueError(f"missing setting: {exc}") from exc
     except (yaml.YAMLError, AttributeError, TypeError, DockerException) as exc:
         raise ValueError(f"not a valid config: {exc}") from exc
-    return Config(templates, pools, existing)
+    return Config(templates, pools, existing, share_ports)
 
 
 class ConfigFile:
@@ -144,10 +156,18 @@ class Server:
     owner_id: int | None  # None for containers that existed before the bot
     template: str | None
     container_id: str
+    ports: frozenset[int] = frozenset()  # on the Unraid side
 
     @property
     def running(self) -> bool:
         return self.status in ("running", "starting", "restarting", "paused")
+
+
+def host_ports(container) -> frozenset[int]:
+    """The ports a container claims on Unraid, also while it is stopped."""
+    bindings = (container.attrs["HostConfig"].get("PortBindings") or {}).values()
+    ports = (b.get("HostPort") or "" for group in bindings for b in group or [])
+    return frozenset(int(p) for p in ports if p.isdigit())
 
 
 def find_host_folder(client: docker.DockerClient, inside: str) -> str:
@@ -196,26 +216,35 @@ class Servers:
 
     def list(self) -> list[Server]:
         cfg = self.config.get()
-        addresses = {p: a for pool in cfg.pools.values() for p, a in pool.items()}
         result = []
         for c in self.client.containers.list(all=True, ignore_removed=True):
             if c.labels.get(f"{LABEL}managed") == "true":
-                port = int(c.labels.get(f"{LABEL}port", 0))
                 result.append(
                     Server(
                         name=c.labels[f"{LABEL}name"],
                         status=self._status(c),
-                        address=addresses.get(port, ""),
+                        address=self._address(cfg, c),
                         owner_id=int(c.labels[f"{LABEL}owner"]),
                         template=c.labels.get(f"{LABEL}template"),
                         container_id=c.id,
+                        ports=host_ports(c),
                     )
                 )
             elif c.name in cfg.existing:
                 result.append(
-                    Server(c.name, self._status(c), cfg.existing[c.name], None, None, c.id)
+                    Server(
+                        c.name, self._status(c), cfg.existing[c.name], None, None, c.id, host_ports(c)
+                    )
                 )
         return sorted(result, key=lambda s: s.name.lower())
+
+    @staticmethod
+    def _address(cfg: Config, container) -> str:
+        """Pools can hold the same port with a different address, so use the template's own pool."""
+        port = int(container.labels.get(f"{LABEL}port", 0))
+        template = cfg.templates.get(container.labels.get(f"{LABEL}template"))
+        pools = [cfg.pools[template.port_pool]] if template else cfg.pools.values()
+        return next((pool[port] for pool in pools if port in pool), "")
 
     def _status(self, container) -> str:
         state = container.attrs["State"]
@@ -258,15 +287,39 @@ class Servers:
         except NotFound:
             return "removed"
 
+    def port_holder(self, server: Server) -> Server | None:
+        """With share_ports on: the listed server that is running on this server's port."""
+        if not self.config.get().share_ports:
+            return None
+        return next(
+            (
+                s
+                for s in self.list()
+                if s.running and s.container_id != server.container_id and s.ports & server.ports
+            ),
+            None,
+        )
+
     # ---- power
 
-    def start(self, name: str) -> Server:
+    def start(self, name: str, replace: str | None = None) -> Server:
+        """`replace` names the server that the user agreed to stop for this one."""
         with self._lock:
             server = self.find(name)
             if server.running:
                 raise BotError(f"**{server.name}** is already running.")
-            self._check_running_limit()
-            self._start(server.container_id)
+            holder = self.port_holder(server)
+            if holder and holder.name != replace:
+                raise PortBusy(server, holder)
+            self._check_running_limit(leaving=holder)
+            if holder:
+                self.client.containers.get(holder.container_id).stop(timeout=STOP_SECONDS)
+            try:
+                self._start(server.container_id)
+            except BotError as exc:
+                if holder:
+                    raise BotError(f"{exc} **{holder.name}** is stopped. `/start` brings it back.") from exc
+                raise
             return server
 
     def stop(self, name: str) -> Server:
@@ -292,8 +345,8 @@ class Servers:
                 raise BotError("Its port is being used by something else. Ask the admin.") from exc
             raise BotError("Docker could not start it. The admin can see why in the bot log.") from exc
 
-    def _check_running_limit(self) -> None:
-        running = [s.name for s in self.list() if s.running]
+    def _check_running_limit(self, leaving: Server | None = None) -> None:
+        running = [s.name for s in self.list() if s.running and s != leaving]
         if len(running) >= self.max_running:
             raise BotError(
                 f"{len(running)} servers are already running, which is the limit. "
@@ -318,10 +371,11 @@ class Servers:
         self._check_can_create(template, name, owner_id)
         self._pull(template.image)
         with self._lock:
-            port = self._check_can_create(template, name, owner_id)
-            return self._create(template, name, owner_id, player, port)
+            port, busy = self._check_can_create(template, name, owner_id)
+            return self._create(template, name, owner_id, player, port, start=not busy)
 
-    def _check_can_create(self, template: Template, name: str, owner_id: int) -> int:
+    def _check_can_create(self, template: Template, name: str, owner_id: int) -> tuple[int, bool]:
+        """Returns the port to use, and whether another server is running on it right now."""
         servers = self.list()
         if any(s.name.lower() == name for s in servers) or (self.folder / name).exists():
             raise BotError("That name is taken. Pick another one.")
@@ -330,22 +384,22 @@ class Servers:
             raise BotError(
                 f"You already have {len(owned)} servers, which is the limit: {', '.join(owned)}"
             )
-        self._check_running_limit()
-        used = self._used_ports()
-        for port in self.config.get().pools[template.port_pool]:
-            if port not in used:
-                return port
-        raise BotError(f"All {template.label} slots are in use. Someone has to `/delete` one first.")
-
-    def _used_ports(self) -> set[int]:
-        """Host ports of every container, including stopped ones."""
-        used = set()
+        cfg = self.config.get()
+        # When sharing, only containers that friends cannot control block a port.
+        shareable = {s.container_id for s in servers} if cfg.share_ports else set()
+        blocked = set()
         for c in self.client.containers.list(all=True, ignore_removed=True):
-            for bindings in (c.attrs["HostConfig"].get("PortBindings") or {}).values():
-                for b in bindings or []:
-                    if (b.get("HostPort") or "").isdigit():
-                        used.add(int(b["HostPort"]))
-        return used
+            if c.id not in shareable:
+                blocked |= host_ports(c)
+        free = [port for port in cfg.pools[template.port_pool] if port not in blocked]
+        if not free:
+            hint = "Ask the admin." if cfg.share_ports else "Someone has to `/delete` one first."
+            raise BotError(f"All {template.label} slots are in use. {hint}")
+        port = min(free, key=lambda p: sum(p in s.ports for s in servers))
+        busy = any(s.running and port in s.ports for s in servers)
+        if not busy:
+            self._check_running_limit()
+        return port, busy
 
     def _pull(self, image: str) -> None:
         repo, _, tag = image.rpartition(":")
@@ -361,7 +415,9 @@ class Servers:
                 log.error("Could not download %s: %s", image, exc)
                 raise BotError("The game image could not be downloaded. Try again later.") from exc
 
-    def _create(self, t: Template, name: str, owner_id: int, player: str | None, port: int) -> Server:
+    def _create(
+        self, t: Template, name: str, owner_id: int, player: str | None, port: int, start: bool
+    ) -> Server:
         env = {"TZ": self.timezone, **t.env}
         if t.needs_minecraft_eula:
             env["EULA"] = "TRUE"
@@ -396,7 +452,8 @@ class Servers:
                     f"{LABEL}port": str(port),
                 },
             )
-            self._start(container.id)
+            if start:
+                self._start(container.id)
         except Exception as exc:
             if container is not None:
                 container.remove(force=True)

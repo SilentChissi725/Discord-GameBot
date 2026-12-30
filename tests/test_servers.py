@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import servers as mod
-from servers import BotError, ConfigFile, Servers, parse_config
+from servers import BotError, ConfigFile, PortBusy, Servers, parse_config
 
 CONFIG = """
 existing:
@@ -238,8 +238,99 @@ def test_config_reload_and_broken_edit(world):
     assert s.find("one").address == "b.example:2"
 
 
+SHARED = """
+share_ports: true
+existing:
+  - {container: gbtest-shared, address: old.example:1}
+port_pools:
+  tcp-game: {39580: tcp.example}
+  udp-game: {39580: udp.example:7}
+templates:
+  tcp: {label: T, image: "busybox:1", data: /data, port: 1000, port_pool: tcp-game, memory: 64m}
+  udp: {label: U, image: "busybox:1", data: /data, port: 2000, protocols: [udp], port_pool: udp-game, memory: 64m}
+"""
+
+
+def running(s):
+    return [x.name for x in s.list() if x.running]
+
+
+def test_different_games_share_one_port(world):
+    world.path.write_text(SHARED)
+    s = world(max_running=1)
+    assert s.create("tcp", "mine", ALICE).running
+    space = s.create("udp", "space", BOB)
+    assert not space.running and space.address == "udp.example:7"
+    assert s.find("mine").address == "tcp.example"
+    assert s.port_holder(space).name == "mine"
+    # Even though TCP and UDP could technically run together, only one may.
+    with pytest.raises(PortBusy) as busy:
+        s.start("space")
+    assert busy.value.holder.name == "mine" and running(s) == ["mine"]
+    s.start("space", replace="mine")
+    assert running(s) == ["space"]
+    s.stop("space")
+    s.start("mine")
+    assert running(s) == ["mine"]
+
+
+def test_switch_only_stops_what_was_agreed(world):
+    world.path.write_text(SHARED)
+    s = world()
+    for name in ("one", "two", "three"):
+        s.create("tcp", name, ALICE)
+    s.start("two", replace="one")
+    with pytest.raises(PortBusy) as busy:
+        s.start("three", replace="one")  # an old button, after someone else switched
+    assert busy.value.holder.name == "two" and running(s) == ["two"]
+
+
+def test_existing_container_joins_sharing(world, client):
+    world.path.write_text(SHARED)
+    client.containers.create(
+        "busybox:1", name="gbtest-shared", ports={"5/tcp": 39580}, tty=True, stdin_open=True
+    )
+    s = world()
+    s.create("tcp", "one", ALICE)
+    with pytest.raises(PortBusy):
+        s.start("gbtest-shared")
+    s.start("gbtest-shared", replace="one")
+    assert running(s) == ["gbtest-shared"]
+
+
+def test_private_container_is_never_stopped_or_named(world, client):
+    world.path.write_text(SHARED)
+    s = world()
+    s.create("tcp", "one", ALICE)
+    s.stop("one")
+    client.containers.run(
+        "busybox:1", name="gbtest-secret", ports={"5/tcp": 39580}, detach=True, tty=True, stdin_open=True
+    )
+    for replace in (None, "gbtest-secret"):
+        with pytest.raises(BotError, match="port is being used") as error:
+            s.start("one", replace)
+        assert "secret" not in str(error.value)
+    with pytest.raises(BotError, match="slots are in use"):
+        s.create("tcp", "two", ALICE)
+    assert client.containers.get("gbtest-secret").status == "running"
+
+
+def test_sharing_spreads_over_the_pool(world):
+    world.path.write_text("share_ports: true" + CONFIG)
+    s = world()
+    ports = [min(s.create("fake", f"srv{i}", ALICE).ports) for i in range(4)]
+    assert ports == [39570, 39571, 39570, 39571]
+    assert running(s) == ["gbtest-allowed", "srv0", "srv1"]
+
+
+def test_share_ports_must_be_a_switch():
+    with pytest.raises(ValueError, match="share_ports"):
+        parse_config("share_ports: maybe")
+
+
 def test_shipped_config_is_valid():
     text = (Path(__file__).parents[1] / "config.default.yml").read_text()
     cfg = parse_config(text)
     assert set(cfg.templates) == {"minecraft-paper", "minecraft-vanilla", "vintage-story"}
     assert sum(len(p) for p in cfg.pools.values()) == 4
+    assert cfg.share_ports is False

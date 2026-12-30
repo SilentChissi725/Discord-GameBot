@@ -43,9 +43,30 @@ It now sits in the Docker tab like any other container, with start, stop, logs a
 
 Open `/mnt/user/appdata/gamebot/config.yml`. Changes apply right away.
 
-- **Servers you already have:** add their exact container names under `existing`.
-- **New servers:** each port under `port_pools` is one slot. In playit, make a tunnel to each port on your Unraid machine and write its address next to it. Minecraft needs TCP. Vintage Story needs TCP and UDP.
+- **Servers you already have:** add their exact container names under `existing`. `address` is what friends type to join, and the bot only displays it.
+- **New servers:** the bot only uses the ports under `port_pools`, so your tunnels stay the same. Each port is one slot. In playit, make a tunnel to each port on your Unraid machine and write its address next to it. Minecraft needs TCP. Vintage Story needs TCP and UDP.
 - **Games:** copy a block under `templates` to add another one.
+
+### Sharing one port between servers
+
+Set `share_ports: true` to let several servers use the same port, with one of them running at a time. When a friend starts a server while another one is running on that port, the bot offers a **Switch** button that saves and stops the running one first.
+
+To share a port between different games, use the same port number in each game's pool:
+
+```yaml
+share_ports: true
+
+port_pools:
+  minecraft:
+    25570: "example.joinmc.link"
+  vintagestory:
+    25570: "example.gl.at.ply.gg:12345"
+```
+
+- In playit, make one tunnel per game, all pointing at that same port. With playit Premium, a single *TCP+UDP* tunnel can serve every game.
+- A new server gets the port in its pool that the fewest servers use. It keeps that port.
+- A container under `existing` takes part when its port in Unraid is the same number. That does not work for containers on the `host` network or with their own IP address, because the bot cannot see their ports.
+- Turning sharing off again does not move servers that already share a port.
 
 ## Updates
 

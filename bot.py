@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import shutil
@@ -14,7 +15,7 @@ import discord
 import docker
 from discord import app_commands
 
-from servers import BotError, ConfigFile, Server, Servers, find_host_folder
+from servers import BotError, ConfigFile, PortBusy, Server, Servers, find_host_folder
 
 log = logging.getLogger("gamebot")
 
@@ -22,6 +23,14 @@ CONFIG = Path("/config/config.yml")
 GAMES = Path("/games")
 WATCH_SECONDS = 12 * 60  # Discord allows follow-up messages for 15 minutes
 ICONS = {"running": "🟢", "starting": "🟡", "restarting": "🟠", "paused": "⏸️"}
+
+
+def explain(error: Exception) -> str:
+    """What Discord gets to see. Details of unexpected errors stay in the log."""
+    if isinstance(error, BotError):
+        return f"❌ {error}"
+    log.error("Command failed", exc_info=error)
+    return "❌ Something went wrong. The admin can see details in the bot log."
 
 
 class Tree(app_commands.CommandTree):
@@ -37,18 +46,13 @@ class Tree(app_commands.CommandTree):
         return False
 
     async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
-        cause = getattr(error, "original", error)
-        if isinstance(cause, BotError):
-            text = str(cause)
-        else:
-            log.error("Command failed", exc_info=cause)
-            text = "Something went wrong. The admin can see details in the bot log."
+        text = explain(getattr(error, "original", error))
         if interaction.type is discord.InteractionType.autocomplete:
             return
         if interaction.response.is_done():
-            await interaction.edit_original_response(content=f"❌ {text}", view=None)
+            await interaction.edit_original_response(content=text, view=None)
         else:
-            await interaction.response.send_message(f"❌ {text}", ephemeral=True)
+            await interaction.response.send_message(text, ephemeral=True)
 
 
 class GameBot(discord.Client):
@@ -83,6 +87,29 @@ class GameBot(discord.Client):
         if self.get_guild(self.guild.id) is None:
             log.error("The bot is not in the Discord server you set. Invite it first.")
 
+    async def start_server(
+        self, interaction: discord.Interaction, name: str, replace: str | None = None
+    ) -> None:
+        """Used by /start and by the switch button. The interaction is already answered."""
+        try:
+            server = await asyncio.to_thread(self.servers.start, name, replace)
+        except PortBusy as exc:
+            await self.offer_switch(interaction, exc.server, exc.holder)
+            return
+        instead = f" instead of {replace}" if replace else ""
+        log.info("%s (%s) started %s%s", interaction.user, interaction.user.id, server.name, instead)
+        await interaction.edit_original_response(content=f"🟡 Starting **{server.name}**…", view=None)
+        await self.announce_when_ready(interaction, server)
+
+    async def offer_switch(
+        self, interaction: discord.Interaction, server: Server, holder: Server, intro: str = ""
+    ) -> None:
+        await interaction.edit_original_response(
+            content=f"{intro}**{holder.name}** is running on the port they share. Switch to "
+            f"**{server.name}**? **{holder.name}** is saved and stopped, and anyone playing on it is disconnected.",
+            view=Switch(self, interaction, server.name, holder.name),
+        )
+
     async def announce_when_ready(self, interaction: discord.Interaction, server: Server) -> None:
         """Waits for the game to come up, then pings the person who asked."""
         began = time.monotonic()
@@ -116,6 +143,37 @@ def where(server: Server) -> str:
     return f"Join at `{server.address}`" if server.address else "Ask the admin for the address."
 
 
+class Switch(discord.ui.View):
+    """Everyone in the channel sees this button, so it checks the role itself."""
+
+    def __init__(self, bot: GameBot, shown_by: discord.Interaction, name: str, holder: str):
+        super().__init__(timeout=120)
+        self.bot, self.shown_by, self.name, self.holder = bot, shown_by, name, holder
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.bot.is_allowed(interaction):
+            return True
+        await interaction.response.send_message("You need the game server role for this.", ephemeral=True)
+        return False
+
+    async def on_timeout(self) -> None:
+        with contextlib.suppress(discord.HTTPException):
+            await self.shown_by.edit_original_response(
+                content=f"Nothing was switched. `/start` **{self.name}** whenever you want it.", view=None
+            )
+
+    @discord.ui.button(label="Switch", style=discord.ButtonStyle.primary)
+    async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(
+            content=f"🟠 Saving and stopping **{self.holder}**, then starting **{self.name}**…", view=None
+        )
+        try:
+            await self.bot.start_server(interaction, self.name, replace=self.holder)
+        except Exception as exc:
+            await interaction.edit_original_response(content=explain(exc), view=None)
+
+
 class ConfirmDelete(discord.ui.View):
     def __init__(self, bot: GameBot, name: str, user_id: int, admin: bool):
         super().__init__(timeout=60)
@@ -127,11 +185,8 @@ class ConfirmDelete(discord.ui.View):
         await interaction.response.edit_message(content=f"Deleting **{self.name}**…", view=None)
         try:
             await asyncio.to_thread(self.bot.servers.delete, self.name, self.user_id, self.admin)
-        except BotError as exc:
-            text = f"❌ {exc}"
-        except Exception:
-            log.exception("Delete failed")
-            text = "❌ Something went wrong. The admin can see details in the bot log."
+        except Exception as exc:
+            text = explain(exc)
         else:
             log.info("%s (%s) deleted %s", interaction.user, self.user_id, self.name)
             text = f"🗑️ **{self.name}** is deleted. The admin still has the world."
@@ -177,10 +232,7 @@ def add_commands(bot: GameBot) -> None:
     @app_commands.autocomplete(server=names)
     async def start(interaction: discord.Interaction, server: str) -> None:
         await interaction.response.defer()
-        found = await asyncio.to_thread(servers.start, server)
-        note(interaction, f"started {found.name}")
-        await interaction.edit_original_response(content=f"🟡 Starting **{found.name}**…")
-        await bot.announce_when_ready(interaction, found)
+        await bot.start_server(interaction, server)
 
     @tree.command(name="stop", description="Save and stop a game server", guild=bot.guild)
     @app_commands.describe(server="Which server")
@@ -216,6 +268,15 @@ def add_commands(bot: GameBot) -> None:
             servers.create, template, name, interaction.user.id, minecraft_name
         )
         note(interaction, f"created {found.name} from {template}")
+        if not found.running:
+            holder = await asyncio.to_thread(servers.port_holder, found)
+            if holder:
+                await bot.offer_switch(interaction, found, holder, f"✅ Created **{found.name}**. ")
+            else:
+                await interaction.edit_original_response(
+                    content=f"✅ Created **{found.name}**. Use `/start` to turn it on."
+                )
+            return
         await interaction.edit_original_response(
             content=f"🟡 Created **{found.name}**. The first start downloads the game, so give it a few minutes."
         )

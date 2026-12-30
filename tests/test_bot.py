@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import bot as mod
-from servers import BotError, Server
+from servers import BotError, PortBusy, Server
 
 GUILD, PLAYER, ADMIN = 1, 10, 20
 SRV = Server("one", "running", "a.example:1", 5, "fake", "abc")
@@ -103,6 +103,54 @@ def test_create_announces_when_ready(monkeypatch):
         await command(b, "create").callback(i, "fake", "one", None)
         b.servers.create.assert_called_once_with("fake", "one", 5, None)
         assert "a.example:1" in i.followup.send.await_args.args[0]
+
+    asyncio.run(go())
+
+
+OTHER = Server("two", "stopped", "", 6, "fake", "def")
+
+
+def test_start_offers_a_switch(monkeypatch):
+    async def go():
+        monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+        b = make()
+        b.servers.status_of.return_value = "running"
+        b.servers.start.side_effect = PortBusy(OTHER, SRV)
+        i = interaction()
+        await command(b, "start").callback(i, "two")
+        view = i.edit_original_response.await_args.kwargs["view"]
+        i.followup.send.assert_not_awaited()
+
+        stranger = interaction(roles=[])
+        assert not await view.interaction_check(stranger)
+        stranger.response.send_message.assert_awaited_once()
+        assert await view.interaction_check(interaction())
+
+        b.servers.start.side_effect = None
+        b.servers.start.return_value = OTHER
+        press = interaction()
+        await view.children[0].callback(press)
+        b.servers.start.assert_called_with("two", "one")
+        press.followup.send.assert_awaited_once()
+
+        b.servers.start.side_effect = BotError("Its port is being used.")
+        press = interaction()
+        await mod.Switch(b, i, "two", "one").children[0].callback(press)
+        assert "port is being used" in press.edit_original_response.await_args.kwargs["content"]
+
+    asyncio.run(go())
+
+
+def test_create_on_a_busy_shared_port_offers_a_switch():
+    async def go():
+        b = make()
+        b.servers.create.return_value = OTHER
+        b.servers.port_holder.return_value = SRV
+        i = interaction()
+        await command(b, "create").callback(i, "fake", "two", None)
+        said = i.edit_original_response.await_args.kwargs
+        assert "Created **two**" in said["content"] and isinstance(said["view"], mod.Switch)
+        i.followup.send.assert_not_awaited()
 
     asyncio.run(go())
 
