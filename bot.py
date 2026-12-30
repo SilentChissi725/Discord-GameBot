@@ -15,7 +15,7 @@ import discord
 import docker
 from discord import app_commands
 
-from servers import BotError, ConfigFile, PortBusy, Server, Servers, find_host_folder
+from servers import BotError, ConfigFile, PortBusy, Server, Servers, Slot, find_host_folder
 
 log = logging.getLogger("gamebot")
 
@@ -143,6 +143,16 @@ def where(server: Server) -> str:
     return f"Join at `{server.address}`" if server.address else "Ask the admin for the address."
 
 
+def slot_label(slot: Slot) -> str:
+    if slot.running:
+        state = f"{slot.running} is running"
+    elif slot.servers:
+        state = f"shared with {', '.join(slot.servers)}"
+    else:
+        state = "free"
+    return " · ".join(part for part in (str(slot.port), slot.address, state) if part)[:100]
+
+
 class Switch(discord.ui.View):
     """Everyone in the channel sees this button, so it checks the role itself."""
 
@@ -212,6 +222,17 @@ def add_commands(bot: GameBot) -> None:
             if typed.lower() in t.label.lower()
         ][:25]
 
+    async def ports(interaction: discord.Interaction, typed: str) -> list[app_commands.Choice[str]]:
+        template = getattr(interaction.namespace, "template", None)
+        if not template:
+            return []
+        try:
+            found = await asyncio.to_thread(servers.slots, template)
+        except BotError:
+            return []
+        choices = [app_commands.Choice(name=slot_label(s), value=str(s.port)) for s in found]
+        return [c for c in choices if typed.lower() in c.name.lower()][:25]
+
     def note(interaction: discord.Interaction, action: str) -> None:
         log.info("%s (%s) %s", interaction.user, interaction.user.id, action)
 
@@ -257,15 +278,20 @@ def add_commands(bot: GameBot) -> None:
     @app_commands.describe(
         template="Which game",
         name="Letters, numbers and dashes",
+        port="Which address to use. Leave empty to let the bot pick",
         minecraft_name="Minecraft only: your username, to make you operator",
     )
-    @app_commands.autocomplete(template=templates)
+    @app_commands.autocomplete(template=templates, port=ports)
     async def create(
-        interaction: discord.Interaction, template: str, name: str, minecraft_name: str | None = None
+        interaction: discord.Interaction,
+        template: str,
+        name: str,
+        port: str | None = None,
+        minecraft_name: str | None = None,
     ) -> None:
         await interaction.response.defer()
         found = await asyncio.to_thread(
-            servers.create, template, name, interaction.user.id, minecraft_name
+            servers.create, template, name, interaction.user.id, minecraft_name, port
         )
         note(interaction, f"created {found.name} from {template}")
         if not found.running:

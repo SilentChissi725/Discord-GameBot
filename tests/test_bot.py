@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import bot as mod
-from servers import BotError, PortBusy, Server
+from servers import BotError, PortBusy, Server, Slot
 
 GUILD, PLAYER, ADMIN = 1, 10, 20
 SRV = Server("one", "running", "a.example:1", 5, "fake", "abc")
@@ -100,8 +100,8 @@ def test_create_announces_when_ready(monkeypatch):
         b.servers.create.return_value = SRV
         b.servers.status_of.side_effect = ["starting", "starting", "running", "running", "running", "running"]
         i = interaction()
-        await command(b, "create").callback(i, "fake", "one", None)
-        b.servers.create.assert_called_once_with("fake", "one", 5, None)
+        await command(b, "create").callback(i, "fake", "one", "39570", "Steve")
+        b.servers.create.assert_called_once_with("fake", "one", 5, "Steve", "39570")
         assert "a.example:1" in i.followup.send.await_args.args[0]
 
     asyncio.run(go())
@@ -151,6 +151,27 @@ def test_create_on_a_busy_shared_port_offers_a_switch():
         said = i.edit_original_response.await_args.kwargs
         assert "Created **two**" in said["content"] and isinstance(said["view"], mod.Switch)
         i.followup.send.assert_not_awaited()
+
+    asyncio.run(go())
+
+
+def test_port_suggestions():
+    async def go():
+        b = make()
+        b.servers.slots.return_value = [
+            Slot(1, "one.example", (), None),
+            Slot(2, "", ("a", "b"), None),
+            Slot(3, "x" * 200, ("a",), "a"),
+        ]
+        suggest = command(b, "create")._params["port"].autocomplete
+        i = interaction(kind=discord.InteractionType.autocomplete)
+        i.namespace = NS(template="fake")
+        found = await suggest(i, "")
+        assert [c.name for c in found[:2]] == ["1 · one.example · free", "2 · shared with a, b"]
+        assert len(found[2].name) == 100 and [c.value for c in found] == ["1", "2", "3"]
+        assert [c.value for c in await suggest(i, "ONE.")] == ["1"]
+        i.namespace = NS()
+        assert await suggest(i, "") == []
 
     asyncio.run(go())
 

@@ -163,6 +163,16 @@ class Server:
         return self.status in ("running", "starting", "restarting", "paused")
 
 
+@dataclass(frozen=True)
+class Slot:
+    """One port that a template may use."""
+
+    port: int
+    address: str
+    servers: tuple[str, ...]  # who already lives on it
+    running: str | None
+
+
 def host_ports(container) -> frozenset[int]:
     """The ports a container claims on Unraid, also while it is stopped."""
     bindings = (container.attrs["HostConfig"].get("PortBindings") or {}).values()
@@ -355,10 +365,43 @@ class Servers:
 
     # ---- create and delete
 
-    def create(self, template_key: str, name: str, owner_id: int, player: str | None = None) -> Server:
-        template = next((t for t in self.templates() if t.key == template_key), None)
+    def slots(self, template_key: str) -> list[Slot]:
+        """The ports a new server can go on right now."""
+        template = self._template(template_key)
+        cfg, servers = self.config.get(), self.list()
+        # When sharing, only containers that friends cannot control block a port.
+        shareable = {s.container_id for s in servers} if cfg.share_ports else set()
+        blocked = set()
+        for c in self.client.containers.list(all=True, ignore_removed=True):
+            if c.id not in shareable:
+                blocked |= host_ports(c)
+        return [
+            Slot(
+                port,
+                address,
+                tuple(s.name for s in servers if port in s.ports),
+                next((s.name for s in servers if s.running and port in s.ports), None),
+            )
+            for port, address in cfg.pools[template.port_pool].items()
+            if port not in blocked
+        ]
+
+    def _template(self, key: str) -> Template:
+        template = next((t for t in self.templates() if t.key == key), None)
         if template is None:
             raise BotError("That template does not exist. Pick one from the list.")
+        return template
+
+    def create(
+        self,
+        template_key: str,
+        name: str,
+        owner_id: int,
+        player: str | None = None,
+        port: str | None = None,
+    ) -> Server:
+        """Without a port, the one with the fewest servers is used."""
+        template = self._template(template_key)
         name = name.strip().lower().replace(" ", "-")
         if not NAME_RE.fullmatch(name):
             raise BotError("Names can use letters, numbers and dashes, 2 to 24 characters.")
@@ -368,14 +411,13 @@ class Servers:
             raise BotError("That does not look like a Minecraft username.")
 
         # Check first so nobody waits for a download that ends in "no", then again under the lock.
-        self._check_can_create(template, name, owner_id)
+        self._check_can_create(template, name, owner_id, port)
         self._pull(template.image)
         with self._lock:
-            port, busy = self._check_can_create(template, name, owner_id)
-            return self._create(template, name, owner_id, player, port, start=not busy)
+            slot = self._check_can_create(template, name, owner_id, port)
+            return self._create(template, name, owner_id, player, slot.port, start=not slot.running)
 
-    def _check_can_create(self, template: Template, name: str, owner_id: int) -> tuple[int, bool]:
-        """Returns the port to use, and whether another server is running on it right now."""
+    def _check_can_create(self, template: Template, name: str, owner_id: int, port: str | None) -> Slot:
         servers = self.list()
         if any(s.name.lower() == name for s in servers) or (self.folder / name).exists():
             raise BotError("That name is taken. Pick another one.")
@@ -384,22 +426,20 @@ class Servers:
             raise BotError(
                 f"You already have {len(owned)} servers, which is the limit: {', '.join(owned)}"
             )
-        cfg = self.config.get()
-        # When sharing, only containers that friends cannot control block a port.
-        shareable = {s.container_id for s in servers} if cfg.share_ports else set()
-        blocked = set()
-        for c in self.client.containers.list(all=True, ignore_removed=True):
-            if c.id not in shareable:
-                blocked |= host_ports(c)
-        free = [port for port in cfg.pools[template.port_pool] if port not in blocked]
-        if not free:
-            hint = "Ask the admin." if cfg.share_ports else "Someone has to `/delete` one first."
+        slots = self.slots(template.key)
+        if not slots:
+            hint = "Ask the admin." if self.config.get().share_ports else "Someone has to `/delete` one first."
             raise BotError(f"All {template.label} slots are in use. {hint}")
-        port = min(free, key=lambda p: sum(p in s.ports for s in servers))
-        busy = any(s.running and port in s.ports for s in servers)
-        if not busy:
+        if port:
+            slot = next((s for s in slots if str(s.port) == port.strip()), None)
+            if slot is None:
+                options = ", ".join(str(s.port) for s in slots)
+                raise BotError(f"{template.label} cannot use that port now. Available: {options}")
+        else:
+            slot = min(slots, key=lambda s: len(s.servers))
+        if not slot.running:
             self._check_running_limit()
-        return port, busy
+        return slot
 
     def _pull(self, image: str) -> None:
         repo, _, tag = image.rpartition(":")

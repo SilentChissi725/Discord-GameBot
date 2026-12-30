@@ -44,7 +44,7 @@ It now sits in the Docker tab like any other container, with start, stop, logs a
 Open `/mnt/user/appdata/gamebot/config.yml`. Changes apply right away.
 
 - **Servers you already have:** add their exact container names under `existing`. `address` is what friends type to join, and the bot only displays it.
-- **New servers:** the bot only uses the ports under `port_pools`, so your tunnels stay the same. Each port is one slot. In playit, make a tunnel to each port on your Unraid machine and write its address next to it. Minecraft needs TCP. Vintage Story needs TCP and UDP.
+- **New servers:** the bot only uses the ports under `port_pools`, so your tunnels stay the same. Each port is one slot, and friends can pick one in `/create`. In playit, make a tunnel to each port on your Unraid machine and write its address next to it. Minecraft needs TCP. Vintage Story needs TCP and UDP.
 - **Games:** copy a block under `templates` to add another one.
 
 ### Sharing one port between servers
@@ -64,7 +64,8 @@ port_pools:
 ```
 
 - In playit, make one tunnel per game, all pointing at that same port. With playit Premium, a single *TCP+UDP* tunnel can serve every game.
-- A new server gets the port in its pool that the fewest servers use. It keeps that port.
+- In `/create`, friends can pick a port and see who is on it. If they leave it empty, the bot takes the one with the fewest servers. The server keeps that port.
+- If the address is the same for every game, write the ports once: `minecraft: &ports` above the list, then `vintagestory: *ports`.
 - A container under `existing` takes part when its port in Unraid is the same number. That does not work for containers on the `host` network or with their own IP address, because the bot cannot see their ports.
 - Turning sharing off again does not move servers that already share a port.
 

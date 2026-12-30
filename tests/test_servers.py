@@ -323,6 +323,41 @@ def test_sharing_spreads_over_the_pool(world):
     assert running(s) == ["gbtest-allowed", "srv0", "srv1"]
 
 
+THREE = CONFIG.replace(
+    '{39570: a.example:1, 39571: ""}', "&ports {39570: one.example, 39571: two.example, 39572: three.example}\n  other: *ports"
+)
+
+
+def test_picking_a_port(world, client):
+    world.path.write_text("share_ports: true" + THREE)
+    s = world()
+    assert [(x.port, x.address) for x in s.slots("fake")] == [
+        (39570, "one.example"),
+        (39571, "two.example"),
+        (39572, "three.example"),
+    ]
+    assert s.create("fake", "one", ALICE, port="39572").address == "three.example"
+    two = s.create("fake", "two", ALICE, port="39572")
+    assert not two.running and s.port_holder(two).name == "one"
+    last = s.slots("fake")[2]
+    assert (last.servers, last.running) == (("one", "two"), "one")
+    assert s.create("fake", "three", ALICE).address == "one.example"  # empty means least used
+    for bad in ("22", "39573", "39572; rm", "x"):
+        with pytest.raises(BotError, match="Available: 39570, 39571, 39572"):
+            s.create("fake", "four", ALICE, port=bad)
+    client.containers.run("busybox:1", name="gbtest-secret", ports={"5/tcp": 39571}, detach=True, tty=True)
+    assert [x.port for x in s.slots("fake")] == [39570, 39572]
+
+
+def test_picking_a_taken_port_without_sharing(world):
+    world.path.write_text(THREE)
+    s = world()
+    s.create("fake", "one", ALICE, port="39571")
+    assert [x.port for x in s.slots("fake")] == [39570, 39572]
+    with pytest.raises(BotError, match="Available: 39570, 39572"):
+        s.create("fake", "two", ALICE, port="39571")
+
+
 def test_share_ports_must_be_a_switch():
     with pytest.raises(ValueError, match="share_ports"):
         parse_config("share_ports: maybe")
