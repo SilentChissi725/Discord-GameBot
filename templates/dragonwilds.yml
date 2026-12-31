@@ -1,0 +1,31 @@
+# The makers' own server. Its files belong to user 1000, which is why "owner" is set.
+
+label: 'RuneScape: Dragonwilds'
+image: ghcr.io/runescape/rsdw-dedicated
+owner: 1000
+data:
+  /home/steam/rsdw-dedicated: server
+  /home/steam/rsdw-dedicated/RSDragonwilds/Saved: world
+ports: 7777,8888
+protocols: [udp]
+memory: 8g
+cpus: 4
+ready_log: Engine is initialized
+backup: {skip: [server]}     # the game itself; it is downloaded again if it is missing
+env: {RSDW_SERVER_NAME: '{{NAME}}', RSDW_WORLD_NAME: '{{NAME}}'}
+options:
+  RSDW_OWNER_ID:
+    label: Your Player ID
+    hint: In the game, at the bottom of the Settings menu. It makes the server yours.
+    match: '[A-Za-z0-9_-]{8,64}'
+    required: true
+  RSDW_PASSWORD:
+    label: Password to join
+    hint: This world is in the public list, so it needs one. Letters and numbers.
+    match: '[A-Za-z0-9_.!-]{4,50}'
+    required: true
+  RSDW_ADMIN_PASSWORD:
+    label: Password to manage the server in the game
+    hint: Letters and numbers.
+    match: '[A-Za-z0-9_.!-]{5,50}'
+    required: true

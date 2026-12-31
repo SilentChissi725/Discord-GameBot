@@ -241,6 +241,8 @@ class GameBot(discord.Client):
 
 
 def where(server: Server) -> str:
+    if server.by_code:
+        return f"Join with this code: `{server.address}`"
     return f"Join at `{server.address}`" if server.address else "Ask the admin for the address."
 
 
@@ -462,7 +464,7 @@ def add_commands(bot: GameBot) -> None:
             found = await asyncio.to_thread(servers.slots, template)
         except BotError:
             return []
-        choices = [app_commands.Choice(name=slot_label(s), value=s.text[:100]) for s in found]
+        choices = [app_commands.Choice(name=slot_label(s), value=s.text[:100]) for s in found if s.ports]
         return [c for c in choices if typed.lower() in c.name.lower()][:25]
 
     def note(interaction: discord.Interaction, action: str) -> None:

@@ -1,5 +1,14 @@
 # Changes
 
+## 0.12.0
+
+- Nine more games come with the bot: 7 Days to Die, Colony Survival, Conan Exiles, Core Keeper, Factorio, Project Zomboid, RuneScape: Dragonwilds, Space Engineers and Valheim.
+- Game files can fill in a game's own settings file from the form (`files`), and can use a join code instead of a port (`join_code`).
+- Games that do not save when Docker stops them can be told to first (`before_stop`).
+- `/delete` keeps the world, but no longer the game itself. `/restore` leaves the game in place, so it is not downloaded again.
+- The bot picks a game's usual port if you added it and it is free.
+- `/setup status` warns about Docker 29.4.2, in which Steam downloads do not work.
+
 ## 0.11.0
 
 - Games with several ports. An address can have a row of ports such as `7777-7779`, or a list such as `7777,7780,27015`.

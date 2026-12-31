@@ -1,0 +1,37 @@
+label: Project Zomboid
+image: danixu86/project-zomboid-dedicated-server
+data: {/home/steam/Zomboid: world, /home/steam/pz-dedicated/steamapps/workshop: workshop}
+ports: 16261-16262
+protocols: [udp]
+memory: 11g
+cpus: 4
+ready_log: SERVER STARTED
+backup: {skip: [workshop]}   # mods; they are downloaded again if they are missing
+env:
+  SERVERNAME: gamebot        # the name of the settings files, not what players see
+  MIN_MEMORY: 2048m
+  MAX_MEMORY: 7168m          # keep 2 to 3 GB below "memory"
+  FORCEUPDATE: true          # players always have the newest version, so the server needs it too
+files:
+  /home/steam/Zomboid/Server/gamebot.ini: |
+    PublicName={{NAME}}
+    Public=false
+    Open=true
+    Password={{PASSWORD}}
+options:
+  PASSWORD:
+    label: Password to join (optional)
+    match: '[A-Za-z0-9_.!-]{1,50}'
+  ADMINPASSWORD:
+    label: Password for the "admin" account
+    hint: Log in as admin with it to use commands. Letters and numbers.
+    match: '[A-Za-z0-9_.!-]{5,50}'
+    required: true
+  WORKSHOP_IDS:
+    label: Mods, Workshop IDs (optional)
+    hint: 'The numbers from the Workshop pages, with ; in between.'
+    match: '\d+(;\d+)*'
+  MOD_IDS:
+    label: Mods, Mod IDs (optional)
+    hint: 'At the bottom of the same pages, with ; in between.'
+    match: '[^\x00-\x1f"]{1,1000}'

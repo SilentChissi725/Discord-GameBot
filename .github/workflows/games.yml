@@ -1,0 +1,59 @@
+name: Try the games
+
+# Really starts the built-in games. They are big, so this only runs when a game file or
+# the test itself changes, or by hand.
+on:
+  push:
+    paths: ["templates/**"]
+  workflow_dispatch:
+    inputs:
+      games: {description: "Games to try, with commas. Empty: all", default: ""}
+      minutes: {description: "How long a game may take to start", default: "90"}
+
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    outputs:
+      games: ${{ steps.pick.outputs.games }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
+      - id: pick
+        env:
+          ASKED: ${{ inputs.games }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, pathlib, subprocess
+          every = sorted(p.stem for p in pathlib.Path("templates").glob("[!_]*.yml") if not p.stem.startswith(("minecraft", "vintage")))
+          changed = subprocess.run(["git", "diff", "--name-only", "HEAD~1"], capture_output=True, text=True).stdout.split()
+          games = [g for g in every if f"templates/{g}.yml" in changed] or every
+          if asked := os.environ["ASKED"].replace(" ", ""):
+              games = [g for g in every if g in asked.split(",")]
+          elif os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              games = every
+          print("games=" + json.dumps(games))
+          PY
+
+  game:
+    needs: pick
+    runs-on: ubuntu-24.04  # not latest: that has Docker 29.4.2, where SteamCMD has no network
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.pick.outputs.games) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL; df -h / /mnt
+      - name: Start it
+        env:
+          GAME: ${{ matrix.game }}
+          MINUTES: ${{ inputs.minutes || 90 }}
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements.txt
+          sudo GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"

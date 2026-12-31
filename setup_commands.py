@@ -246,6 +246,11 @@ class Setup(app_commands.Group):
         games = await asyncio.to_thread(bot.servers.templates)
         problems = await asyncio.to_thread(self._problems)
         free = shutil.disk_usage(bot.servers.folder).free / 1024**3
+        short = [
+            f"{t.label} ({len(t.ports)})"
+            for t in games
+            if all(len(p) < len(t.ports) for p in cfg.pools[t.port_pool]) and len(t.ports) > 1
+        ]
 
         def role(name: str) -> str:
             return f"<@&{settings.get(name)}>" if settings.get(name) else "nobody"
@@ -257,6 +262,7 @@ class Setup(app_commands.Group):
             f"Limits: {bot.servers.max_running} running at once, {bot.servers.per_person} per person",
             f"Addresses for new servers: {len({p for pool in cfg.pools.values() for p in pool})}, {'shared' if cfg.share_ports else 'one server each'}",
             f"Games: {', '.join(t.label for t in games) or 'none'}",
+            *([f"Need an address with more ports first: {', '.join(short)}. Add one in `/setup ports`."] if short else []),
             f"Backups: {every}, {cfg.backup_keep} kept per server",
             f"CurseForge key: {'yes' if os.environ.get('CF_API_KEY') else 'no'} · Free disk space: {free:.0f} GB",
             *(f"⚠️ {p}" for p in problems),
@@ -269,21 +275,14 @@ class Setup(app_commands.Group):
         if not self.bot.settings.get("player_role"):
             found.append("Nobody can use the bot yet. Run `/setup general`.")
         ports = {p for pool in cfg.pools.values() for p, a in pool.items() if not a}
-        short = [
-            f"{t.label} ({len(t.ports)})"
-            for t in servers.templates()
-            if all(len(p) < len(t.ports) for p in cfg.pools[t.port_pool]) and len(t.ports) > 1
-        ]
-        if short:
-            found.append(
-                f"No address has enough ports for {', '.join(short)}. Add one such as `7777-7779` in `/setup ports`."
-            )
         if not cfg.pools or not any(cfg.pools.values()):
             found.append("There are no ports for new servers. Run `/setup ports`.")
         elif ports:
             found.append(f"No address set for port {', '.join(map(ports_text, sorted(ports)))}. Run `/setup ports`.")
         if not servers.minecraft_eula:
             found.append("Minecraft is not offered until you accept its EULA in `/setup general`.")
+        if trouble := servers.docker_problem():
+            found.append(trouble)
         there = {s.name for s in servers.list()}
         found += [f"There is no container called `{name[:100]}`." for name in cfg.existing if name not in there]
         if shutil.disk_usage(servers.folder).free < 10 * 1024**3:

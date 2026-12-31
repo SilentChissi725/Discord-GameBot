@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import secrets as randomness
 import shutil
 import socket
 import stat
@@ -27,6 +28,7 @@ import docker
 import yaml
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
+import game_files
 import unraid_templates
 
 log = logging.getLogger("gamebot")
@@ -48,12 +50,16 @@ ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
     *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
+    *("files", "owner", "join_code", "before_stop"),
 }
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
+RESTART = {"Name": "unless-stopped"}
 LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
+CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWZabcdefghijkmnpqrstuvwz23456789"  # hard to misread
+BIGGEST_FILE = 1_000_000  # of the settings files that the bot changes
 
 
 class BotError(Exception):
@@ -161,6 +167,10 @@ class Template:
     backup_before: tuple[str, ...]  # commands that pause saving; without them the server is stopped
     backup_after: tuple[str, ...]
     backup_skip: tuple[str, ...]  # folders that the game makes again by itself
+    files: dict[str, str]  # settings file, as a path in the container -> its text
+    owner: tuple[int, int]  # who the folders belong to, for images that cannot change it
+    before_stop: tuple[str, ...]  # commands for games that do not save when Docker stops them
+    join_code: str | None  # variable for a code that players join with instead of an address
 
     def clean(self, raw: dict[str, str]) -> dict[str, str]:
         return {o.key: o.clean(raw.get(o.key, o.default)) for o in self.options}
@@ -236,6 +246,8 @@ def ports_text(ports: Ports) -> str:
 
 def _parse_game_ports(t: dict) -> tuple[tuple[int, tuple[str, ...]], ...]:
     """`port: 7777`, `ports: 7777-7779` or `ports: [7777/udp, 27015/tcp]`."""
+    if t.get("join_code") and "ports" not in t and "port" not in t:
+        return ()
     given = t["ports"] if "ports" in t else t["port"]
     usual = t.get("protocols") or ["tcp"]
     items = given if isinstance(given, list) else str(given).split(",")
@@ -318,9 +330,9 @@ def _parse_template(key: str, t: dict) -> Template:
             missing_list=m.get("missing_list"),
             missing_folder=m.get("missing_folder"),
         )
-        for part in filter(None, (mods.folder, mods.missing_list, mods.missing_folder)):
+        for part in (*mods.folder.split("/"), *filter(None, (mods.missing_list, mods.missing_folder))):
             if not re.fullmatch(r"[\w-][\w.-]*", part):
-                raise ValueError(f"'{part}' has to be a single name, without slashes")
+                raise ValueError(f"mods: '{part}' is not a folder. Write it like this: config/mods")
     secrets = tuple(str(name) for name in t.get("secrets") or [])
     if "DISCORD_TOKEN" in secrets:
         raise ValueError("the Discord token never goes into a game server")
@@ -328,6 +340,15 @@ def _parse_template(key: str, t: dict) -> Template:
     skip = tuple(str(f) for f in backup.get("skip") or [])
     if any("/" in f for f in skip):
         raise ValueError("folders to skip in backups are names without slashes")
+    files = {str(path): str(text) for path, text in (t.get("files") or {}).items()}
+    for path, text in files.items():
+        if ".." in path.split("/") or path.endswith("/") or not any(path.startswith(f"{d.rstrip('/')}/") for d in folders):
+            raise ValueError(f"files: {path} is not inside a data folder")
+        if wrong := game_files.unknown_names(text, {"NAME", *map(str, options)}):
+            raise ValueError(f"files: {path} uses {wrong[0]}, which is not an option")
+    owner = re.fullmatch(r"(\d{1,9})(?::(\d{1,9}))?", _text(t.get("owner", f"{UNRAID_UID}:{UNRAID_GID}")))
+    if not owner:
+        raise ValueError("owner has to be numbers, such as 1000:1000")
     return Template(
         key=key,
         label=str(t.get("label", key)),
@@ -347,6 +368,10 @@ def _parse_template(key: str, t: dict) -> Template:
         backup_before=tuple(str(c) for c in backup.get("before") or []),
         backup_after=tuple(str(c) for c in backup.get("after") or []),
         backup_skip=skip,
+        files=files,
+        before_stop=tuple(str(c) for c in t.get("before_stop") or []),
+        owner=(int(owner[1]), int(owner[2] or owner[1])),
+        join_code=str(t["join_code"]) if t.get("join_code") else None,
     )
 
 
@@ -548,6 +573,7 @@ class Server:
     container_id: str
     ports: frozenset[int] = frozenset()  # on the Unraid side
     values: str = "{}"  # what was filled in on the form, as JSON
+    by_code: bool = False  # the address is a code to type in the game
 
     @property
     def running(self) -> bool:
@@ -659,6 +685,7 @@ class Servers:
                         container_id=c.id,
                         ports=host_ports(c),
                         values=c.labels.get(f"{LABEL}options", "{}"),
+                        by_code=f"{LABEL}code" in c.labels,
                     )
                 )
             elif c.name in cfg.existing and c.labels.get(f"{LABEL}self") != "true":
@@ -672,6 +699,8 @@ class Servers:
     @staticmethod
     def _address(cfg: Config, container) -> str:
         """Pools can hold the same port with a different address, so use the template's own pool."""
+        if code := container.labels.get(f"{LABEL}code"):
+            return code
         first = int(container.labels.get(f"{LABEL}port", 0))
         template = cfg.templates.get(container.labels.get(f"{LABEL}template"))
         pools = [cfg.pools[template.port_pool]] if template else cfg.pools.values()
@@ -718,6 +747,12 @@ class Servers:
         else:
             self._log_read[run] = now
         return ready
+
+    def docker_problem(self) -> str | None:
+        """Docker 29.4.2 by mistake cut off 32-bit programs, and Steam's downloader is one."""
+        if self.client.version()["Version"].startswith("29.4.2"):
+            return "Docker 29.4.2 has a fault that keeps Steam games from downloading. Update Unraid, or Docker."
+        return None
 
     def find(self, name: str) -> Server:
         """The only way from a typed name to a container."""
@@ -784,7 +819,7 @@ class Servers:
                 raise PortBusy(server, holder)
             self._check_running_limit(leaving=holder)
             if holder:
-                self.client.containers.get(holder.container_id).stop(timeout=STOP_SECONDS)
+                self.shut_down(holder)
             try:
                 self._start_or_rebuild(server)
             except BotError as exc:
@@ -798,15 +833,31 @@ class Servers:
         self._check_not_busy(server)
         if not server.running:
             raise BotError(f"**{server.name}** is already stopped.")
-        self.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
+        self.shut_down(server)
         return server
+
+    def shut_down(self, server: Server) -> None:
+        container = self.client.containers.get(server.container_id)
+        template = self.config.get().templates.get(server.template)
+        commands = template.before_stop if template else ()
+        if commands:  # the game may end by itself now, which must not look like a crash
+            container.update(restart_policy={"Name": "no"})
+        for command in commands:
+            try:
+                code, output = container.exec_run(command)
+                if code:  # usually because the game is still loading
+                    log.info("%s: '%s' did not work: %s", server.name, command, output[:300])
+            except APIError as exc:
+                log.warning("%s: '%s' did not work: %s", server.name, command, exc)
+        container.stop(timeout=STOP_SECONDS)
 
     def restart(self, name: str) -> Server:
         server = self.find(name)
         self._check_not_busy(server)
         if not server.running:
             raise BotError(f"**{server.name}** is stopped. Use `/start` instead.")
-        self.client.containers.get(server.container_id).restart(timeout=STOP_SECONDS)
+        self.shut_down(server)
+        self._start(server.container_id)
         return server
 
     def _start(self, container_id: str) -> None:
@@ -817,6 +868,8 @@ class Servers:
                 log.error("%s cannot start: %s is using its port", container.name, other.name)
                 raise PortTaken()
         try:
+            if container.labels.get(f"{LABEL}managed") == "true":
+                container.update(restart_policy=RESTART)  # shut_down can have turned it off
             container.start()
             container.reload()
             # After a failed start, some Docker versions start the container without its ports,
@@ -858,6 +911,8 @@ class Servers:
     def slots(self, template_key: str) -> list[Slot]:
         """The ports a new server can go on right now."""
         template = self.template(template_key)
+        if not template.ports:
+            return [Slot((), "", (), None, 0)]
         cfg, servers = self.config.get(), self.list()
         # When sharing, only containers that friends cannot control block a port.
         shareable = {s.container_id for s in servers} if cfg.share_ports else set()
@@ -922,14 +977,16 @@ class Servers:
         if not slots:
             hint = "Ask the admin." if self.config.get().share_ports else "Someone has to `/delete` one first."
             raise BotError(f"All {template.label} slots are in use. {hint}")
-        if port:
+        if port and template.ports:
             slot = next((s for s in slots if port.strip() in (s.text, str(s.ports[0]))), None)
             if slot is None:
                 options = ", ".join(s.text for s in slots)
                 raise BotError(f"{template.label} cannot use that port now. Available: {options}")
         else:
-            # Leave the long rows for the games that need them.
-            slot = min(slots, key=lambda s: (len(s.servers), s.size))
+            # Some games only show up in lists when their usual port is the same on the outside.
+            # Otherwise, leave the long rows for the games that need them.
+            usual = tuple(port for port, _ in template.ports)
+            slot = min(slots, key=lambda s: (len(s.servers), s.ports != usual, s.size))
         if not slot.running:
             self._check_running_limit()
         return slot
@@ -955,38 +1012,50 @@ class Servers:
         path.mkdir()
         container = None
         try:
-            os.chown(path, UNRAID_UID, UNRAID_GID)
+            os.chown(path, *t.owner)
             container = self._new_container(t, name, owner_id, ports, values)
+            self._write_files(t, name, values)
             if start:
                 self._start(container.id)
         except Exception as exc:
             if container is not None:
                 container.remove(force=True)
-            try:
-                for folder in (*path.iterdir(), path):  # rmdir can never remove a world
-                    folder.rmdir()
-            except OSError:
-                log.warning("Left the folder %s in place because it is not empty", path)
+            shutil.rmtree(path, ignore_errors=True)  # made above, so there is no older world in it
             if isinstance(exc, APIError):
                 log.error("Docker could not create %s: %s", name, exc)
                 raise BotError("Docker could not create it. The admin can see why in the bot log.") from exc
             raise
         return self.find(name)
 
-    def _new_container(self, t: Template, name: str, owner_id: int, ports: Ports, values: dict[str, str]):
-        env = {"TZ": self.timezone, **t.env}
+    def _new_container(
+        self, t: Template, name: str, owner_id: int, ports: Ports, values: dict[str, str], code: str | None = None
+    ):
+        answers = {"NAME": name, **values}
+        env = {"TZ": self.timezone, **{key: game_files.fill_env(text, answers) for key, text in t.env.items()}}
         env |= {name: os.environ[name] for name in t.secrets if os.environ.get(name)}
         for option in t.options:
             env |= option.env(values.get(option.key, ""))
         if t.needs_minecraft_eula:
             env["EULA"] = "TRUE"
+        labels = {}
+        if t.join_code:
+            code = code or "".join(randomness.choice(CODE_LETTERS) for _ in range(20))
+            env[t.join_code] = labels[f"{LABEL}code"] = code
+        if ports:
+            labels |= {f"{LABEL}port": str(ports[0]), f"{LABEL}ports": ports_text(ports)}
         volumes = {}
         for inside, sub in t.data.items():
             folder = self.folder / name / sub
             if not folder.exists():
                 folder.mkdir()
-                os.chown(folder, UNRAID_UID, UNRAID_GID)
+                os.chown(folder, *t.owner)
             volumes["/".join(filter(None, (self.host_folder, name, sub)))] = {"bind": inside, "mode": "rw"}
+            above = [d for d in t.data if inside.startswith(f"{d.rstrip('/')}/")]
+            if above:  # otherwise Docker makes the place for it as root, which the game cannot use
+                outer = max(above, key=len)
+                parts = [*filter(None, [t.data[outer], *inside[len(outer) :].split("/")])]
+                with self._open_path(name, parts, t.owner):
+                    pass
         return self.client.containers.create(
             t.image_for(values),
             name=PREFIX + name,
@@ -999,7 +1068,7 @@ class Servers:
             pids_limit=2048,
             cap_drop=["NET_RAW"],
             security_opt=["no-new-privileges:true"] if t.no_new_privileges else [],
-            restart_policy={"Name": "unless-stopped"},
+            restart_policy=RESTART,
             tty=True,
             stdin_open=True,
             labels={
@@ -1007,11 +1076,51 @@ class Servers:
                 f"{LABEL}name": name,
                 f"{LABEL}owner": str(owner_id),
                 f"{LABEL}template": t.key,
-                f"{LABEL}port": str(ports[0]),
-                f"{LABEL}ports": ports_text(ports),
                 f"{LABEL}options": json.dumps(values),
+                **labels,
             },
         )
+
+    def _write_files(
+        self, t: Template, name: str, values: dict[str, str], before: dict[str, str] | None = None
+    ) -> None:
+        """The game's settings files. With `before`, only what was answered differently changes."""
+        answers = {"NAME": name, **values}
+        for path, text in t.files.items():
+            inside = max((d for d in t.data if path.startswith(f"{d.rstrip('/')}/")), key=len)
+            parts = [*filter(None, [t.data[inside], *path[len(inside) :].split("/")])]
+            with self._open_path(name, parts[:-1], t.owner) as fd:
+                now = self._read_file(fd, parts[-1])
+                if now is None:
+                    content = game_files.new_text(path, text, answers)
+                elif before is None:
+                    continue
+                else:
+                    content = game_files.changed_text(path, text, answers, {"NAME": name, **before}, now)
+                if content != now:
+                    self._replace_file(fd, parts[-1], content.encode("utf-8", "surrogateescape"), t.owner)
+
+    @staticmethod
+    def _read_file(folder: int, name: str) -> str | None:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except FileNotFoundError:
+            return None
+        with open(fd, "rb") as file:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > BIGGEST_FILE:
+                raise OSError(f"{name} is not a normal settings file")
+            return file.read().decode("utf-8", "surrogateescape")
+
+    @staticmethod
+    def _replace_file(folder: int, name: str, content: bytes, owner: tuple[int, int]) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(".upload", dir_fd=folder)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with open(os.open(".upload", flags, 0o664, dir_fd=folder), "wb") as file:
+            file.write(content)
+            os.fchown(file.fileno(), *owner)
+        os.rename(".upload", name, src_dir_fd=folder, dst_dir_fd=folder)
 
     # ---- change and delete
 
@@ -1041,7 +1150,7 @@ class Servers:
         with self._lock:
             server, template, _ = self.current_settings(name, user_id, is_admin)
             if server.running:
-                self.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
+                self.shut_down(server)
             try:
                 self._rebuild(server, template, values)
             except BotError:
@@ -1054,8 +1163,10 @@ class Servers:
 
     def _ports_again(self, old, template: Template) -> Ports:
         """The same ports as before, also if the game file asks for more of them now."""
-        had = parse_ports(old.labels.get(f"{LABEL}ports") or old.labels[f"{LABEL}port"])
         needs = len(template.ports)
+        if not needs:
+            return ()
+        had = parse_ports(old.labels.get(f"{LABEL}ports") or old.labels.get(f"{LABEL}port") or "?")
         if len(had) >= needs:
             return had[:needs]
         for ports in self.config.get().pools[template.port_pool]:
@@ -1068,9 +1179,15 @@ class Servers:
         old = self.client.containers.get(server.container_id)
         ports = self._ports_again(old, template)
         old.rename(f"{PREFIX}{server.name}-old")
+        new = None
         try:
-            self._new_container(template, server.name, server.owner_id, ports, values)
+            new = self._new_container(
+                template, server.name, server.owner_id, ports, values, old.labels.get(f"{LABEL}code")
+            )
+            self._write_files(template, server.name, values, json.loads(server.values))
         except Exception as exc:
+            if new is not None:
+                new.remove(force=True)
             old.rename(PREFIX + server.name)
             log.error("Could not rebuild %s: %s", server.name, exc)
             raise BotError("That did not work, so nothing was changed.") from exc
@@ -1092,27 +1209,30 @@ class Servers:
         return server, template.mods
 
     @contextlib.contextmanager
-    def _open_folder(self, server: Server, sub: str = ""):
-        """Games can write to their folder, so never follow a link they may have put there."""
+    def _open_path(self, name: str, parts: list[str], owner: tuple[int, int]):
+        """Opens, and makes, a folder of a server. Games can write to their folder, so never
+        follow a link they may have put there."""
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        base = os.open(self.folder / server.name, flags)
+        fd = os.open(self.folder / name, flags)
         try:
-            if not sub:
-                yield base
-                return
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(sub, dir_fd=base)
-                os.chown(sub, UNRAID_UID, UNRAID_GID, dir_fd=base, follow_symlinks=False)
-            try:
-                fd = os.open(sub, flags, dir_fd=base)
-            except OSError as exc:
-                raise BotError("The mods folder of that server is not usable. Ask the admin.") from exc
-            try:
-                yield fd
-            finally:
+            for part in parts:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=fd)
+                    os.chown(part, *owner, dir_fd=fd, follow_symlinks=False)
+                try:
+                    deeper = os.open(part, flags, dir_fd=fd)
+                except OSError as exc:
+                    raise BotError(f"The {part} folder of that server is not usable. Ask the admin.") from exc
                 os.close(fd)
+                fd = deeper
+            yield fd
         finally:
-            os.close(base)
+            os.close(fd)
+
+    def _open_folder(self, server: Server, sub: str = ""):
+        template = self.config.get().templates.get(server.template)
+        owner = template.owner if template else (UNRAID_UID, UNRAID_GID)
+        return self._open_path(server.name, sub.split("/") if sub else [], owner)
 
     def mods(self, name: str) -> list[str]:
         server, mods = self._mods_of(name)
@@ -1153,13 +1273,7 @@ class Servers:
             if plain(wanted) == plain(filename) and "/" not in wanted:
                 filename, folder = wanted, mods.missing_folder or folder
         with self._open_folder(server, folder) as fd:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(".upload", dir_fd=fd)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-            with open(os.open(".upload", flags, 0o664, dir_fd=fd), "wb") as file:
-                file.write(content)
-                os.fchown(file.fileno(), UNRAID_UID, UNRAID_GID)
-            os.rename(".upload", filename, src_dir_fd=fd, dst_dir_fd=fd)
+            self._replace_file(fd, filename, content, self.config.get().templates[server.template].owner)
         return filename
 
     def remove_mod(self, name: str, user_id: int, is_admin: bool, filename: str) -> str:
@@ -1176,11 +1290,14 @@ class Servers:
             server = self.find_owned(name, user_id, is_admin, "delete")
             container = self.client.containers.get(server.container_id)
             if server.running:
-                container.stop(timeout=STOP_SECONDS)
+                self.shut_down(server)
             container.remove()
             source = self.folder / server.name
             target = self.folder / "_deleted" / f"{server.name}-{time.strftime('%Y%m%d-%H%M%S')}"
             if source.exists():
                 target.parent.mkdir(exist_ok=True)
                 source.rename(target)
+                template = self.config.get().templates.get(server.template)
+                for again in template.backup_skip if template else ():  # the game itself can be 20 GB
+                    shutil.rmtree(target / again, ignore_errors=True)
             return server.name
