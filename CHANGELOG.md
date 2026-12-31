@@ -1,0 +1,8 @@
+# Changes
+
+## 0.9.0
+
+- `/setup` in Discord replaces copying IDs and editing files. Only the owner of the bot can use it.
+- `/backup` and `/restore`, plus an automatic backup of each server once a day. The newest 3 are kept.
+- A server counts as up only when the game says that it finished loading.
+- A licence file, and a version number in the log and in `/setup status`.

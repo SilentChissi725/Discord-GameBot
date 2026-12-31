@@ -10,7 +10,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import servers as mod
+from backups import Backups
 from servers import BotError, ConfigFile, PortBusy, Servers, parse_config
+from settings import Settings
 
 CONFIG = r"""
 existing:
@@ -29,6 +31,7 @@ templates:
     cpus: 0.5
     needs_minecraft_eula: true
     env: {TYPE: PAPER, FLAG: true}
+    backup: {before: [touch /data/paused], after: [busybox rm -f /data/paused], skip: [logs]}
     secrets: [CF_API_KEY]
     mods: {folder: mods, files: [.jar], missing_list: NEED.txt, missing_folder: downloads}
     options:
@@ -43,6 +46,7 @@ templates:
     port_pool: small
     memory: 64m
     ready_log: game is ready
+    backup: {skip: [logs]}
 """
 ALICE, BOB = 111, 222
 
@@ -66,6 +70,7 @@ def wipe(client):
 @pytest.fixture
 def world(client, tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "STOP_SECONDS", 1)
+    monkeypatch.setattr("backups.STOP_SECONDS", 1)
     wipe(client)
     for name in ("gbtest-allowed", "gbtest-private"):
         client.containers.run("busybox:1", name=name, detach=True, tty=True, stdin_open=True)
@@ -657,9 +662,241 @@ def test_shipped_config_is_valid():
         "minecraft-modrinth",
         "vintage-story",
     }
-    assert sum(len(p) for p in cfg.pools.values()) == 4
-    assert cfg.share_ports is False and cfg.mod_uploads == "admins"
+    assert cfg.pools["minecraft"] == cfg.pools["vintagestory"] == {25570: "", 25571: "", 25572: ""}
+    assert cfg.share_ports is True and cfg.mod_uploads == "admins"
+    assert (cfg.backup_hours, cfg.backup_keep) == (24, 3)
     for t in cfg.templates.values():
         assert len(t.options) <= 5
         for o in t.options:
             assert len(o.label) <= 45 and len(o.hint) <= 100, o
+
+
+# ---------------------------------------------------------------- /setup
+
+
+def test_setup_wins_over_the_config_file(world, tmp_path):
+    world.path.write_text(CONFIG)
+    settings = Settings(tmp_path / "settings.json", {"player_role": 5, "max_running": 3})
+    config = ConfigFile(world.path, settings.overlay)
+    assert config.get().pools["small"] == {39570: "a.example:1", 39571: ""}
+    settings.save(ports={"40001": "x.example"}, share_ports=True, existing={"my-box": "y"}, player_role=7)
+    cfg = config.get()
+    assert cfg.pools["small"] == cfg.pools["minecraft"] == {40001: "x.example"}
+    assert cfg.share_ports and cfg.existing == {"my-box": "y"} and "vintage-story" in cfg.templates
+    again = Settings(tmp_path / "settings.json", {"player_role": 5, "max_running": 3})
+    assert (again.get("player_role"), again.get("max_running")) == (7, 3)
+    assert (tmp_path / "settings.json").stat().st_mode & 0o777 == 0o600
+    settings.save(ports=None, share_ports=None, existing=None)  # cleared: the file counts again
+    assert config.get().pools["small"] == {39570: "a.example:1", 39571: ""}
+    assert not config.get().share_ports and list(config.get().existing) == ["gbtest-allowed"]
+
+
+def test_the_bot_itself_can_never_be_listed(world, client):
+    me = client.containers.run(
+        "busybox:1", name="gbtest-me", labels={"gamebot.self": "true"}, detach=True, tty=True, stdin_open=True
+    )
+    world.path.write_text(CONFIG.replace("gbtest-allowed", "gbtest-me"))
+    s = world()
+    assert s.list() == []
+    with pytest.raises(BotError):
+        s.stop("gbtest-me")
+    me.remove(force=True)
+
+
+# ---------------------------------------------------------------- backups
+
+
+@pytest.fixture
+def store(world):
+    def make(servers):
+        folder = world.games / "_backups"
+        return Backups(servers, "busybox:1", folder, str(folder))
+
+    return make
+
+
+def put(world, name, text, file="level.dat"):
+    path = world.games / name / file
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    os.chown(path, 99, 100)
+    return path
+
+
+def helpers(client):
+    return client.containers.list(all=True, filters={"label": "gamebot.helper=true"})
+
+
+def test_backup_and_restore_while_running(world, client, store):
+    s = world()
+    b = store(s)
+    before = s.create("fake", "one", ALICE)
+    put(world, "one", "good")
+    put(world, "one", "noise", "logs/latest.log")
+    server, made, remark = b.make_for("one", ALICE, False)
+    assert server.name == "one" and made.size > 0 and remark == ""
+    now = s.find("one")
+    assert now.running and now.container_id == before.container_id  # it was never stopped
+    assert not (world.games / "one" / "paused").exists()  # saving is on again
+
+    put(world, "one", "ruined")
+    put(world, "one", "new", "later.txt")
+    server, remark = b.restore("one", ALICE, False, made.file)
+    assert remark == "" and s.find("one").running
+    world_file = world.games / "one" / "level.dat"
+    assert world_file.read_text() == "good" and (world_file.stat().st_uid, world_file.stat().st_gid) == (99, 100)
+    assert not (world.games / "one" / "later.txt").exists() and not (world.games / "one" / "logs").exists()
+    kept = list((world.games / "_deleted").glob("one-before-restore-*/level.dat"))
+    assert [k.read_text() for k in kept] == ["ruined"]
+    seen = client.containers.get("GameBot-one").exec_run("cat /data/level.dat").output
+    assert seen == b"good"  # the game sees the restored files
+    assert helpers(client) == []
+
+
+def test_game_that_cannot_pause_is_stopped_for_the_backup(world, client, store):
+    s = world()
+    b = store(s)
+    s.create("slow", "one", ALICE)
+    client.containers.get("GameBot-one").exec_run(["sh", "-c", "echo game is ready > /proc/1/fd/1"])
+    time.sleep(1.5)
+    first = client.containers.get("GameBot-one").attrs["State"]["StartedAt"]
+    b.make_for("one", ALICE, False)
+    after = client.containers.get("GameBot-one").attrs["State"]
+    assert after["Running"] and after["StartedAt"] != first
+
+
+def test_backup_rights_and_names(world, store):
+    s = world()
+    b = store(s)
+    s.create("fake", "one", ALICE)
+    _, made, _ = b.make_for("one", BOB, True)
+    for call in (
+        lambda: b.make_for("one", BOB, False),
+        lambda: b.list_for("one", BOB, False),
+        lambda: b.restore("one", BOB, False, made.file),
+    ):
+        with pytest.raises(BotError, match="Only the person"):
+            call()
+    with pytest.raises(BotError, match="did not make"):
+        b.make_for("gbtest-allowed", ALICE, True)
+    for bad in ("../../config.yml", "nope.tar.gz", ""):
+        with pytest.raises(BotError, match="does not exist"):
+            b.restore("one", ALICE, False, bad)
+
+
+def test_only_the_newest_backups_are_kept(world, store):
+    world.path.write_text("backups: {keep: 2}" + CONFIG)
+    s = world()
+    b = store(s)
+    s.create("fake", "one", ALICE)
+    files = []
+    for _ in range(3):
+        files.append(b.make("one")[1].file)
+        time.sleep(1.1)
+    assert [x.file for x in b.list("one")] == files[:0:-1]
+
+
+def test_nobody_can_interfere_with_a_backup(world, store):
+    s = world()
+    s.create("fake", "one", ALICE)
+    with s.working("one", "backed up"):
+        for call in (
+            lambda: s.stop("one"),
+            lambda: s.start("one"),
+            lambda: s.restart("one"),
+            lambda: s.delete("one", ALICE, True),
+            lambda: s.configure("one", ALICE, True, {}),
+            lambda: s.save_mod("one", ALICE, True, "a.jar", JAR),
+            lambda: store(s).make("one"),
+        ):
+            with pytest.raises(BotError, match="is being backed up"):
+                call()
+    s.stop("one")
+
+
+def test_failed_restore_puts_the_files_back(world, client, store):
+    s = world()
+    b = store(s)
+    s.create("fake", "one", ALICE)
+    put(world, "one", "current")
+    _, made, _ = b.make("one")
+    (world.games / "_backups" / "one" / made.file).write_bytes(b"not an archive")
+    with pytest.raises(BotError):
+        b.restore("one", ALICE, False, made.file)
+    assert (world.games / "one" / "level.dat").read_text() == "current" and s.find("one").running
+    assert helpers(client) == [] and s.busy == {}
+
+
+def test_backup_does_not_follow_links_out_of_the_server(world, client, store, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("private")
+    s = world()
+    b = store(s)
+    s.create("fake", "one", ALICE)
+    (world.games / "one" / "link").symlink_to(secret)
+    _, made, _ = b.make("one")
+    import tarfile
+
+    with tarfile.open(world.games / "_backups" / "one" / made.file) as tar:
+        link = next(m for m in tar.getmembers() if m.name.endswith("link"))
+        assert link.issym() and link.size == 0
+
+
+def test_no_backup_without_disk_space(world, store, monkeypatch):
+    import backups
+
+    s = world()
+    s.create("fake", "one", ALICE)
+    monkeypatch.setattr(backups, "SPARE_BYTES", 10**18)
+    with pytest.raises(BotError, match="disk space"):
+        store(s).make("one")
+    assert s.busy == {}
+
+
+def test_automatic_backups(world, client, store):
+    s = world()
+    b = store(s)
+    s.create("fake", "hot", ALICE)
+    s.create("slow", "cold", ALICE)
+    client.containers.get("GameBot-cold").exec_run(["sh", "-c", "echo game is ready > /proc/1/fd/1"])
+    time.sleep(0.5)
+    b.run_due()
+    assert len(b.list("hot")) == 1 and b.list("cold") == []  # not stopped under people who play
+    s.stop("cold")
+    b.run_due()
+    b.run_due()
+    assert len(b.list("hot")) == 1 and len(b.list("cold")) == 1
+    old = time.time() - 25 * 3600
+    for name in ("hot", "cold"):
+        os.utime(world.games / "_backups" / name / b.list(name)[0].file, (old, old))
+    time.sleep(1.1)
+    world.path.write_text("backups: {every_hours: 0}" + CONFIG)
+    b.run_due()
+    assert len(b.list("hot")) == 1  # turned off
+    world.path.write_text(CONFIG)
+    b.run_due()
+    assert len(b.list("hot")) == 2
+
+
+def test_clean_up_after_an_interrupted_backup(world, client, store):
+    s = world()
+    b = store(s)
+    s.create("fake", "one", ALICE)
+    put(world, "one", "x", "paused")
+    (world.games / "_backups" / "one").mkdir(parents=True)
+    (world.games / "_backups" / "one" / "unfinished").write_text("half")
+    client.containers.create("busybox:1", labels={"gamebot.helper": "true"})
+    b.clean_up()
+    assert helpers(client) == [] and not (world.games / "_backups" / "one" / "unfinished").exists()
+    assert not (world.games / "one" / "paused").exists()  # the game saves again
+
+
+def test_new_server_does_not_see_backups_of_a_deleted_one(world, store):
+    s = world()
+    b = store(s)
+    s.create("fake", "one", ALICE)
+    b.make("one")
+    s.delete("one", ALICE, False)
+    b.forget("one")
+    s.create("fake", "one", BOB)
+    assert b.list("one") == [] and list((world.games / "_backups").glob("_deleted-one-*/*.tar.gz"))

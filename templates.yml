@@ -12,6 +12,10 @@ minecraft:
   needs_minecraft_eula: true
   ready_log: 'For help, type "help"'
   mods: {folder: plugins, files: [.jar]}
+  backup: &minecraft-backup
+    before: [rcon-cli save-off, rcon-cli save-all flush]   # so a running server can be copied
+    after: [rcon-cli save-on]
+    skip: [logs, cache, crash-reports]                     # not worth keeping
   env:
     MEMORY: 4G        # keep 1 to 2 GB below "memory"
     UID: 99
@@ -53,6 +57,7 @@ minecraft-mods:
   cpus: 4
   needs_minecraft_eula: true
   ready_log: 'For help, type "help"'
+  backup: *minecraft-backup
   secrets: &secrets [CF_API_KEY]
   mods: {folder: mods, files: [.jar]}
   env: &modded
@@ -87,6 +92,7 @@ minecraft-curseforge:
   cpus: 4
   needs_minecraft_eula: true
   ready_log: 'For help, type "help"'
+  backup: *minecraft-backup
   secrets: *secrets
   mods:
     folder: mods
@@ -132,6 +138,7 @@ minecraft-modrinth:
   cpus: 4
   needs_minecraft_eula: true
   ready_log: 'For help, type "help"'
+  backup: *minecraft-backup
   secrets: *secrets
   mods: {folder: mods, files: [.jar]}
   env:
@@ -158,6 +165,7 @@ vintage-story:
   memory: 6g
   cpus: 3
   ready_log: Dedicated Server now running on Port
+  backup: {skip: [.server, Cache, Logs]}   # downloaded or made again; it is stopped for a moment
   mods: {folder: Mods, files: [.zip]}
   env:
     VS_WHITELIST_MODE: 1   # 1 = everyone may join, 2 = only players on the whitelist

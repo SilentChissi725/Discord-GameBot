@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import docker
 import yaml
@@ -135,6 +136,9 @@ class Template:
     ready_log: str | None
     mods: ModFolder | None
     secrets: tuple[str, ...]  # settings of the bot's own container to pass on
+    backup_before: tuple[str, ...]  # commands that pause saving; without them the server is stopped
+    backup_after: tuple[str, ...]
+    backup_skip: tuple[str, ...]  # folders that the game makes again by itself
 
     def clean(self, raw: dict[str, str]) -> dict[str, str]:
         return {o.key: o.clean(raw.get(o.key, o.default)) for o in self.options}
@@ -154,6 +158,8 @@ class Config:
     existing: dict[str, str]  # container name -> address
     share_ports: bool
     mod_uploads: str  # admins, owners or nobody
+    backup_hours: float  # 0 = only by hand
+    backup_keep: int
 
 
 def _text(value) -> str:
@@ -233,6 +239,10 @@ def _parse_template(key: str, t: dict) -> Template:
     secrets = tuple(str(name) for name in t.get("secrets") or [])
     if "DISCORD_TOKEN" in secrets:
         raise ValueError(f"template {key}: the Discord token never goes into a game server")
+    backup = t.get("backup") or {}
+    skip = tuple(str(f) for f in backup.get("skip") or [])
+    if any("/" in f for f in skip):
+        raise ValueError(f"template {key}: folders to skip in backups are names without slashes")
     return Template(
         key=key,
         label=str(t.get("label", key)),
@@ -250,10 +260,15 @@ def _parse_template(key: str, t: dict) -> Template:
         ready_log=t.get("ready_log"),
         mods=mods,
         secrets=secrets,
+        backup_before=tuple(str(c) for c in backup.get("before") or []),
+        backup_after=tuple(str(c) for c in backup.get("after") or []),
+        backup_skip=skip,
     )
 
 
-def parse_config(text: str) -> Config:
+def parse_config(text: str, chosen: dict | None = None) -> Config:
+    """`chosen` is what /setup saved. It replaces those parts of config.yml."""
+    chosen = chosen or {}
     try:
         raw = yaml.safe_load(text) or {}
         pools = {
@@ -263,12 +278,18 @@ def parse_config(text: str) -> Config:
         existing = {
             str(item["container"]): _text(item.get("address")) for item in raw.get("existing") or []
         }
-        share_ports = raw.get("share_ports", False)
+        if "existing" in chosen:
+            existing = dict(chosen["existing"])
+        share_ports = chosen.get("share_ports", raw.get("share_ports", False))
         if not isinstance(share_ports, bool):
             raise ValueError("share_ports must be true or false")
         mod_uploads = str(raw.get("mod_uploads", "admins"))
         if mod_uploads not in ("admins", "owners", "nobody"):
             raise ValueError("mod_uploads must be admins, owners or nobody")
+        backups = raw.get("backups") or {}
+        backup_hours, backup_keep = float(backups.get("every_hours", 24)), int(backups.get("keep", 3))
+        if backup_hours < 0 or backup_keep < 1:
+            raise ValueError("backups: every_hours must be 0 or more, and keep 1 or more")
 
         builtin = yaml.safe_load(BUILTIN.read_text("utf-8"))
         own = {str(k): v for k, v in (raw.get("templates") or {}).items()}
@@ -280,6 +301,8 @@ def parse_config(text: str) -> Config:
             if "image" not in t:  # with an image it is a complete game of its own
                 t = _merge(builtin.get(key, {}), t)
             template = _parse_template(key, t)
+            if "ports" in chosen:
+                pools[template.port_pool] = {int(p): a for p, a in chosen["ports"].items()}
             if template.port_pool in pools:
                 templates[key] = template
             elif key in own:
@@ -289,24 +312,25 @@ def parse_config(text: str) -> Config:
         raise ValueError(f"missing setting: {exc}") from exc
     except (yaml.YAMLError, AttributeError, TypeError, re.error, DockerException) as exc:
         raise ValueError(f"not a valid config: {exc}") from exc
-    return Config(templates, pools, existing, share_ports, mod_uploads)
+    return Config(templates, pools, existing, share_ports, mod_uploads, backup_hours, backup_keep)
 
 
 class ConfigFile:
     """Reads config.yml again whenever it changes. A broken edit keeps the last good version."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, chosen: Callable[[], dict] = dict):
         self.path = path
-        self._mtime = path.stat().st_mtime_ns
-        self._config = parse_config(path.read_text("utf-8"))
+        self.chosen = chosen
+        self._seen = (path.stat().st_mtime_ns, chosen())
+        self._config = parse_config(path.read_text("utf-8"), self._seen[1])
 
     def get(self) -> Config:
         try:
-            mtime = self.path.stat().st_mtime_ns
-            if mtime != self._mtime:
-                self._mtime = mtime
-                self._config = parse_config(self.path.read_text("utf-8"))
-                log.info("Loaded the changed config.yml")
+            now = (self.path.stat().st_mtime_ns, self.chosen())
+            if now != self._seen:
+                self._seen = now
+                self._config = parse_config(self.path.read_text("utf-8"), now[1])
+                log.info("Loaded the changed settings")
         except (OSError, ValueError) as exc:
             log.error("config.yml was not loaded, still using the previous version: %s", exc)
         return self._config
@@ -356,16 +380,20 @@ def host_ports(container) -> frozenset[int]:
     return frozenset(port for port, _ in _bindings(container.attrs["HostConfig"].get("PortBindings")))
 
 
-def find_host_folder(client: docker.DockerClient, inside: str) -> str:
-    """Docker needs the path as Unraid sees it, so look up our own folder mapping."""
+def find_own_container(client: docker.DockerClient):
     found = client.containers.list(filters={"label": f"{LABEL}self=true"})
     mine = [c for c in found if c.id.startswith(socket.gethostname())] or found
     if len(mine) != 1:
         raise RuntimeError("Could not identify the bot's own container. Is a second copy running?")
-    for mount in mine[0].attrs["Mounts"]:
+    return mine[0]
+
+
+def find_host_folder(container, inside: str) -> str | None:
+    """Docker needs paths as Unraid sees them, so look up the bot's own folder mapping."""
+    for mount in container.attrs["Mounts"]:
         if mount["Destination"] == inside and mount["Type"] == "bind":
             return mount["Source"]
-    raise RuntimeError(f"The '{inside}' folder is not mapped in the container settings.")
+    return None
 
 
 class Servers:
@@ -389,6 +417,7 @@ class Servers:
         self.minecraft_eula = minecraft_eula
         self.timezone = timezone
         self._lock = threading.Lock()
+        self.busy: dict[str, str] = {}  # server name -> what is happening to it
         # Per start of a container: the ones that finished loading, and how far logs were read.
         self._ready: set[tuple[str, str]] = set()
         self._log_read: dict[tuple[str, str], float] = {}
@@ -430,7 +459,7 @@ class Servers:
                         values=c.labels.get(f"{LABEL}options", "{}"),
                     )
                 )
-            elif c.name in cfg.existing:
+            elif c.name in cfg.existing and c.labels.get(f"{LABEL}self") != "true":
                 result.append(
                     Server(
                         c.name, self._status(c), cfg.existing[c.name], None, None, c.id, host_ports(c)
@@ -515,13 +544,38 @@ class Servers:
 
     # ---- power
 
+    def _check_not_busy(self, server: Server | None) -> None:
+        if server and server.name in self.busy:
+            raise BotError(f"**{server.name}** is being {self.busy[server.name]}. Try again in a few minutes.")
+
+    @contextlib.contextmanager
+    def working(self, name: str, what: str):
+        """Keeps everyone else away from a server for as long as it takes."""
+        with self._lock:
+            server = self.find(name)
+            self._check_not_busy(server)
+            self.busy[server.name] = what
+        try:
+            yield server
+        finally:
+            del self.busy[server.name]
+
+    def start_unlocked(self, server: Server) -> None:
+        """For whoever is `working` on the server."""
+        with self._lock:
+            if self.port_holder(server):
+                raise PortTaken()
+            self._start_or_rebuild(server)
+
     def start(self, name: str, replace: str | None = None) -> Server:
         """`replace` names the server that the user agreed to stop for this one."""
         with self._lock:
             server = self.find(name)
+            self._check_not_busy(server)
             if server.running:
                 raise BotError(f"**{server.name}** is already running.")
             holder = self.port_holder(server)
+            self._check_not_busy(holder)
             if holder and holder.name != replace:
                 raise PortBusy(server, holder)
             self._check_running_limit(leaving=holder)
@@ -537,6 +591,7 @@ class Servers:
 
     def stop(self, name: str) -> Server:
         server = self.find(name)
+        self._check_not_busy(server)
         if not server.running:
             raise BotError(f"**{server.name}** is already stopped.")
         self.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
@@ -544,6 +599,7 @@ class Servers:
 
     def restart(self, name: str) -> Server:
         server = self.find(name)
+        self._check_not_busy(server)
         if not server.running:
             raise BotError(f"**{server.name}** is stopped. Use `/start` instead.")
         self.client.containers.get(server.container_id).restart(timeout=STOP_SECONDS)
@@ -754,6 +810,7 @@ class Servers:
             raise BotError(f"The bot did not make that server, so only the admin can {action} it in Unraid.")
         if server.owner_id != user_id and not is_admin:
             raise BotError(f"Only the person who created it, or an admin, can {action} it.")
+        self._check_not_busy(server)
         return server
 
     def current_settings(self, name: str, user_id: int, is_admin: bool) -> tuple[Server, Template, dict]:

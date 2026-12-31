@@ -1,33 +1,36 @@
 # Changes here are picked up right away. No restart needed.
+#
+# Roles, limits, ports and existing servers are easier to set in Discord, with
+# /setup. What you set there wins over this file.
 
-# Containers you already have that friends may start and stop.
-# Nothing outside this list (and what the bot creates) can be touched.
-# "container" is the exact name in Unraid's Docker tab.
-# "address" is only text: what friends type to join. The bot shows it in Discord.
+# Containers you already have that friends may start and stop. Example:
+#   existing:
+#     - container: Vintage-Story
+#       address: play1.example.com
 existing: []
-#existing:
-#  - container: Vintage-Story
-#    address: example.gl.at.ply.gg:12345
 
-# false: every server has its own port, so they can all run side by side.
-# true:  servers can share a port. One runs at a time, and /start offers to switch.
-share_ports: false
+# true:  servers can share a port. One runs at a time per port, and friends can switch.
+# false: every server has a port of its own.
+share_ports: true
 
-# Ports for new servers, with the playit address that points at each one.
-# To let different games share a port, put the same port number in their pools.
-# Each pool keeps its own address, so each game can have its own playit tunnel.
+# Ports for new servers, with the address that friends type to join.
+# Each game has its own list, so one port can have a different address per game.
 port_pools:
-  minecraft:
+  minecraft: &ports
     25570: ""
     25571: ""
-  vintagestory:
-    42430: ""
-    42431: ""
+    25572: ""
+  vintagestory: *ports
 
 # Who may upload and remove mod files in Discord: admins, owners or nobody.
 # owners = everyone, for the servers they made. A mod is a program that runs on
 # your machine, so only choose this if you trust everyone with the role.
 mod_uploads: admins
+
+# Backups of the servers that the bot made.
+backups:
+  every_hours: 24   # 0 turns automatic backups off
+  keep: 3           # per server; the oldest one goes when there are more
 
 # Minecraft and Vintage Story come with the bot, so this can stay empty.
 # Use it to change a built-in game or to add your own. The README explains every setting.

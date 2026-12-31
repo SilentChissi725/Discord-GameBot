@@ -36,5 +36,14 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker build --pull --provenance=false \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+            -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" \
+            -t "$IMAGE:$(python3 -c 'from version import VERSION; print(VERSION)')" .
+
+          # The finished image has to start, and its tar has to work, before anyone gets it.
+          docker run --rm --network none --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER "$IMAGE:latest" sh -ec '
+            python -c "import bot"
+            busybox tar -czf /tmp/a.tar.gz -C /app ./bot.py ./LICENSE
+            mkdir /tmp/b && busybox tar -xzf /tmp/a.tar.gz -C /tmp/b && cmp /app/bot.py /tmp/b/bot.py'
+          docker run --rm "$IMAGE:latest" 2>&1 | grep -q "DISCORD_TOKEN is empty"
+
           docker push --all-tags "$IMAGE"

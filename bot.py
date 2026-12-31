@@ -16,12 +16,28 @@ import discord
 import docker
 from discord import app_commands
 
-from servers import BotError, ConfigFile, Option, PortBusy, Server, Servers, Slot, find_host_folder
+from backups import Backups, size_text
+from servers import (
+    BotError,
+    ConfigFile,
+    Option,
+    PortBusy,
+    Server,
+    Servers,
+    Slot,
+    find_host_folder,
+    find_own_container,
+)
+from settings import Settings
+from setup_commands import Setup
+from version import VERSION
 
 log = logging.getLogger("gamebot")
 
 CONFIG = Path("/config/config.yml")
 GAMES = Path("/games")
+BACKUPS = Path("/backups")  # optional; otherwise a folder next to the games
+BACKUP_CHECK_SECONDS = 10 * 60
 MAX_MOD_BYTES = 100 * 1024 * 1024
 WATCH_SECONDS = 2 * 60 * 60
 REPLY_SECONDS = 14 * 60  # Discord allows replies to a command for 15 minutes
@@ -53,12 +69,14 @@ class Tree(app_commands.CommandTree):
     """Runs before every command, button list and name suggestion."""
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if self.client.is_allowed(interaction):
+        setup = (interaction.data or {}).get("name") == "setup"
+        if self.client.is_owner(interaction) if setup else self.client.is_allowed(interaction):
             return True
         if interaction.type is discord.InteractionType.autocomplete:
             await interaction.response.autocomplete([])
         else:
-            await interaction.response.send_message("You need the game server role for this.", ephemeral=True)
+            text = "Only the owner of this bot can do that." if setup else "You need the game server role for this."
+            await interaction.response.send_message(text, ephemeral=True)
         return False
 
     async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
@@ -66,18 +84,47 @@ class Tree(app_commands.CommandTree):
 
 
 class GameBot(discord.Client):
-    def __init__(self, servers: Servers, guild_id: int, player_role: int, admin_role: int | None):
+    def __init__(self, servers: Servers, backups: Backups, settings: Settings):
         super().__init__(
             intents=discord.Intents(guilds=True),
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
         )
         self.servers = servers
-        self.guild = discord.Object(guild_id)
-        self.player_role = player_role
-        self.admin_role = admin_role
+        self.backups = backups
+        self.settings = settings
+        self.owners: set[int] = set()
         self.watching: dict[str, object] = {}
         self.tree = Tree(self)
-        add_commands(self)
+        self.registered = False
+        self.apply_settings()
+
+    def apply_settings(self) -> None:
+        self.guild = discord.Object(self.settings.get("guild_id", 0))
+        self.player_role = self.settings.get("player_role") or None
+        self.admin_role = self.settings.get("admin_role") or None
+        self.servers.max_running = self.settings.get("max_running", 3)
+        self.servers.per_person = self.settings.get("per_person", 2)
+        self.servers.minecraft_eula = self.settings.get("minecraft_eula", False)
+
+    def is_owner(self, interaction: discord.Interaction) -> bool:
+        """Whoever made the bot in Discord's Developer Portal. Nobody else can point it at a server."""
+        return interaction.user.id in self.owners
+
+    def load_commands(self, guild_id: int) -> None:
+        """Every Discord server the bot is in gets /setup. The rest only goes to the chosen one."""
+        guild = discord.Object(guild_id)
+        self.tree.clear_commands(guild=guild)
+        self.tree.add_command(Setup(self), guild=guild)
+        if guild_id == self.guild.id:
+            add_commands(self)
+
+    async def register_commands(self, guilds: list[discord.Guild] | None = None) -> None:
+        for guild in self.guilds if guilds is None else guilds:
+            self.load_commands(guild.id)
+            try:
+                await self.tree.sync(guild=guild)
+            except discord.HTTPException as exc:
+                log.error("Could not add the commands in %s: %s", guild, exc)
 
     def _role_ids(self, interaction: discord.Interaction) -> set[int]:
         if interaction.guild_id != self.guild.id:
@@ -88,15 +135,36 @@ class GameBot(discord.Client):
         return self.admin_role is not None and self.admin_role in self._role_ids(interaction)
 
     def is_allowed(self, interaction: discord.Interaction) -> bool:
-        return self.is_admin(interaction) or self.player_role in self._role_ids(interaction)
+        is_player = self.player_role is not None and self.player_role in self._role_ids(interaction)
+        return is_player or self.is_admin(interaction)
 
     async def setup_hook(self) -> None:
-        await self.tree.sync(guild=self.guild)
+        app = await self.application_info()
+        self.owners = {app.team.owner_id if app.team else app.owner.id}
+        self.backup_task = asyncio.create_task(self.back_up_regularly())
 
     async def on_ready(self) -> None:
         log.info("Connected to Discord as %s", self.user)
-        if self.get_guild(self.guild.id) is None:
-            log.error("The bot is not in the Discord server you set. Invite it first.")
+        if not self.registered:  # also called after every lost connection
+            self.registered = True
+            await self.register_commands()
+        if not self.guilds:
+            log.warning("The bot is in no Discord server yet. Invite it with the link from the README.")
+        elif self.guild.id == 0:
+            log.warning("Almost done: run /setup general in Discord.")
+        elif self.get_guild(self.guild.id) is None:
+            log.error("The bot is not in the Discord server that was set. Invite it, or run /setup general in another one.")
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await self.register_commands([guild])
+
+    async def back_up_regularly(self) -> None:
+        while True:
+            await asyncio.sleep(BACKUP_CHECK_SECONDS)
+            try:
+                await asyncio.to_thread(self.backups.run_due)
+            except Exception:
+                log.exception("The check for due backups failed")
 
     async def start_server(
         self, interaction: discord.Interaction, name: str, replace: str | None = None
@@ -150,6 +218,13 @@ class GameBot(discord.Client):
                     break
         self.watching.pop(server.name, None)
         await self.tell(interaction, text, late=time.monotonic() - began > REPLY_SECONDS)
+
+    async def finish(self, interaction: discord.Interaction, began: float, text: str) -> None:
+        """Puts the result in the first reply, or in a message if that took too long for Discord."""
+        if time.monotonic() - began > REPLY_SECONDS:
+            await self.tell(interaction, text, late=True)
+        else:
+            await interaction.edit_original_response(content=text)
 
     async def tell(self, interaction: discord.Interaction, text: str, late: bool) -> None:
         """A reply under the command, or once Discord no longer allows that, a message."""
@@ -323,12 +398,40 @@ class ConfirmDelete(discord.ui.View):
         await interaction.response.edit_message(content=f"Deleting **{self.name}**…", view=None)
         try:
             await asyncio.to_thread(self.bot.servers.delete, self.name, self.user_id, self.admin)
+            await asyncio.to_thread(self.bot.backups.forget, self.name)
         except Exception as exc:
             text = explain(exc)
         else:
             log.info("%s (%s) deleted %s", interaction.user, self.user_id, self.name)
             text = f"🗑️ **{self.name}** is deleted. The admin still has the world."
         await interaction.edit_original_response(content=text)
+
+
+class ConfirmRestore(discord.ui.View):
+    def __init__(self, bot: GameBot, server: Server, label: str, file: str, admin: bool):
+        super().__init__(timeout=60)
+        self.bot, self.server, self.label, self.file, self.admin = bot, server, label, file, admin
+
+    @discord.ui.button(label="Restore it", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        self.stop()
+        name = self.server.name
+        await interaction.response.edit_message(content=f"🟠 Restoring **{name}**…", view=None)
+        began = time.monotonic()
+        started = False
+        try:
+            server, remark = await asyncio.to_thread(
+                self.bot.backups.restore, name, interaction.user.id, self.admin, self.file
+            )
+        except Exception as exc:
+            text = explain(exc)
+        else:
+            log.info("%s (%s) restored %s from %s", interaction.user, interaction.user.id, name, self.file)
+            text = f"✅ **{name}** is back to {self.label}. {remark}".strip()
+            started = server.running and not remark
+        await self.bot.finish(interaction, began, text)
+        if started:
+            await self.bot.announce_when_ready(interaction, server)
 
 
 def add_commands(bot: GameBot) -> None:
@@ -461,6 +564,51 @@ def add_commands(bot: GameBot) -> None:
         )
         await interaction.response.send_modal(OptionsForm(found.name, template.options, values, save))
 
+    @tree.command(name="backup", description="Save a copy of a server", guild=bot.guild)
+    @app_commands.describe(server="Which server")
+    @app_commands.autocomplete(server=names)
+    async def backup(interaction: discord.Interaction, server: str) -> None:
+        await interaction.response.defer()
+        began = time.monotonic()
+        try:
+            found, made, remark = await asyncio.to_thread(
+                bot.backups.make_for, server, interaction.user.id, bot.is_admin(interaction)
+            )
+        except Exception as exc:
+            text = explain(exc)
+        else:
+            note(interaction, f"backed up {found.name}")
+            text = f"💾 **{found.name}** is backed up ({size_text(made.size)}). `/restore` brings it back. {remark}"
+        await bot.finish(interaction, began, text)
+
+    async def backup_files(interaction: discord.Interaction, typed: str) -> list[app_commands.Choice[str]]:
+        try:
+            found = await asyncio.to_thread(
+                bot.backups.list_for,
+                getattr(interaction.namespace, "server", None) or "",
+                interaction.user.id,
+                bot.is_admin(interaction),
+            )
+        except BotError:
+            return []
+        return [app_commands.Choice(name=b.label, value=b.file) for b in found if typed in b.label][:25]
+
+    @tree.command(name="restore", description="Bring back a backup of a server", guild=bot.guild)
+    @app_commands.describe(server="Which server", backup="Which backup")
+    @app_commands.autocomplete(server=names, backup=backup_files)
+    async def restore(interaction: discord.Interaction, server: str, backup: str) -> None:
+        await interaction.response.defer(ephemeral=True)
+        admin = bot.is_admin(interaction)
+        found = await asyncio.to_thread(servers.find_owned, server, interaction.user.id, admin, "restore")
+        chosen = next((b for b in await asyncio.to_thread(bot.backups.list, found.name) if b.file == backup), None)
+        if chosen is None:
+            raise BotError("That backup does not exist. Pick one from the list.")
+        await interaction.edit_original_response(
+            content=f"Put **{found.name}** back to {chosen.label}? Everything since then is undone, and "
+            "players are disconnected. The admin can still get the current files back.",
+            view=ConfirmRestore(bot, found, chosen.label, chosen.file, admin),
+        )
+
     async def mod_names(interaction: discord.Interaction, typed: str) -> list[app_commands.Choice[str]]:
         try:
             found = await asyncio.to_thread(servers.mods, getattr(interaction.namespace, "server", None) or "")
@@ -522,61 +670,73 @@ def setting(name: str, default: str | None = None) -> str:
     return value
 
 
-def number(name: str, default: str | None = None) -> int:
-    value = setting(name, default)
-    if not value.isdigit():
+def number(name: str) -> int | None:
+    value = os.environ.get(name, "").strip()
+    if value and not value.isdigit():
         sys.exit(f"{name} must be a number, not '{value}'.")
-    return int(value)
+    return int(value) if value else None
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("discord").setLevel(logging.WARNING)
     logging.getLogger("discord.client").addFilter(lambda r: "voice will NOT" not in r.getMessage())
+    log.info("GameBot %s", VERSION)
 
     token = setting("DISCORD_TOKEN")
-    guild_id = number("DISCORD_SERVER_ID")
-    player_role = number("PLAYER_ROLE_ID")
-    admin_role = number("ADMIN_ROLE_ID", "0") or None
-    if guild_id in (player_role, admin_role):
+    from_container = {
+        "guild_id": number("DISCORD_SERVER_ID"),
+        "player_role": number("PLAYER_ROLE_ID"),
+        "admin_role": number("ADMIN_ROLE_ID"),
+        "max_running": number("MAX_RUNNING"),
+        "per_person": number("SERVERS_PER_PERSON"),
+        "minecraft_eula": setting("MINECRAFT_EULA", "false").lower() == "true",
+    }
+    if from_container["guild_id"] and from_container["guild_id"] in (
+        from_container["player_role"],
+        from_container["admin_role"],
+    ):
         sys.exit("A role ID is the same as the server ID. That is the @everyone role, so use another one.")
 
     if not CONFIG.exists():
         CONFIG.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(__file__).with_name("config.default.yml"), CONFIG)
         os.chown(CONFIG, 99, 100)
-        log.info("Wrote a starter config.yml. Add your playit addresses there.")
+        log.info("Wrote a starter config.yml.")
     try:
-        config = ConfigFile(CONFIG)
+        settings = Settings(CONFIG.with_name("settings.json"), from_container)
+        config = ConfigFile(CONFIG, settings.overlay)
     except ValueError as exc:
-        sys.exit(f"config.yml has a mistake: {exc}")
+        sys.exit(f"config.yml or settings.json has a mistake: {exc}")
 
     try:
         client = docker.DockerClient(base_url="unix:///var/run/docker.sock", timeout=180)
-        servers = Servers(
-            client,
-            config,
-            GAMES,
-            find_host_folder(client, str(GAMES)),
-            max_running=number("MAX_RUNNING", "3"),
-            per_person=number("SERVERS_PER_PERSON", "2"),
-            minecraft_eula=setting("MINECRAFT_EULA", "false").lower() == "true",
-            timezone=setting("TZ", "Etc/UTC"),
+        me = find_own_container(client)
+        games = find_host_folder(me, str(GAMES))
+        if games is None:
+            sys.exit(f"The '{GAMES}' folder is not mapped in the container settings.")
+        servers = Servers(client, config, GAMES, games, timezone=setting("TZ", "Etc/UTC"))
+        own = find_host_folder(me, str(BACKUPS))
+        backups = Backups(
+            servers,
+            me.attrs["Image"],
+            BACKUPS if own else GAMES / "_backups",
+            own or f"{servers.host_folder}/_backups",
         )
+        bot = GameBot(servers, backups, settings)
         servers.rename_containers()
+        backups.clean_up()
         found = servers.list()
     except (docker.errors.DockerException, RuntimeError) as exc:
         sys.exit(f"Docker is not available to the bot: {exc}")
 
     log.info("Servers: %s", ", ".join(s.name for s in found) or "none yet")
     log.info("Templates: %s", ", ".join(t.label for t in servers.templates()) or "none")
-    if not servers.minecraft_eula:
-        log.info("Minecraft templates are hidden until MINECRAFT_EULA is set to true.")
     for name in config.get().existing.keys() - {s.name for s in found}:
-        log.warning("config.yml lists '%s', but there is no container with that exact name.", name)
+        log.warning("'%s' is listed as an existing server, but there is no container with that exact name.", name)
 
     try:
-        GameBot(servers, guild_id, player_role, admin_role).run(token, log_handler=None)
+        bot.run(token, log_handler=None)
     except discord.LoginFailure:
         sys.exit("Discord rejected the bot token. Copy it again from the Developer Portal.")
 

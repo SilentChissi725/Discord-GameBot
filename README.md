@@ -4,6 +4,8 @@
 
 A Discord bot that lets friends create, start and stop game servers on your Unraid machine. One container, no open ports, no web page.
 
+> The code is public so that you can check what it does. It is not free to use: each machine needs a purchased licence. See [LICENSE](LICENSE).
+
 | Command | What it does |
 | --- | --- |
 | `/create` | Makes a new server. A form asks for the version, mods and so on |
@@ -12,26 +14,21 @@ A Discord bot that lets friends create, start and stop game servers on your Unra
 | `/start` `/stop` `/restart` | Power, for any listed server |
 | `/mods` | Shows the mod files on a server |
 | `/mod-upload` `/mod-remove` | Adds or removes mod files |
+| `/backup` `/restore` | Saves a copy of a server you made, or brings one back |
 | `/delete` | Removes a server you made. The world is kept |
+| `/setup` | Sets up the bot. Only for its owner |
 
 ## Setup
 
-### 1. GitHub builds the image
+### 1. Discord
 
-1. Make this repository public: **Settings > General > Danger Zone > Change visibility**. No passwords are stored in it, and Unraid can then download from it.
-2. Open the **Actions** tab and wait for "Build image" to turn green.
-3. On your GitHub profile open **Packages > discord-gamebot > Package settings** and set its visibility to **Public** too.
+1. At <https://discord.com/developers/applications> choose **New Application**, and copy the **Application ID**.
+2. Under **Installation**, set **Install Link** to **None**. Then turn **Public Bot** off under **Bot**, so that only you can add it.
+3. Under **Bot**, choose **Reset Token** and copy the token. Keep it secret.
+4. Open this link with your Application ID filled in, and add the bot to your Discord server:
+   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=3072`
 
-### 2. Discord
-
-1. At <https://discord.com/developers/applications> choose **New Application**.
-2. Under **Bot**, choose **Reset Token** and copy it. Turn **Public Bot** off.
-3. Open this link with your Application ID filled in, and add the bot to your server:
-   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=0`
-4. In Discord, turn on **User Settings > Advanced > Developer Mode**.
-5. Make a role for the friends who may use the bot. Right-click the role and your server to copy both IDs.
-
-### 3. Unraid
+### 2. Unraid
 
 1. Open the Unraid terminal and paste:
 
@@ -40,16 +37,18 @@ A Discord bot that lets friends create, start and stop game servers on your Unra
    ```
 
 2. Go to **Docker > Add Container** and pick **GameBot-Manager** under **Template**.
-3. Fill in the token and IDs, then **Apply**.
+3. Paste the bot token and click **Apply**.
 
-It now sits in the Docker tab like any other container, with start, stop, logs and update.
+### 3. In Discord
 
-### 4. Your servers and playit
+Log in as the account that made the bot, and run:
 
-Open `/mnt/user/appdata/gamebot/config.yml`. Changes apply right away.
+1. `/setup general` to choose who can use the bot, the limits, and whether you accept the Minecraft EULA.
+2. `/setup ports` to enter the ports for new servers, each with the address that friends type to join. In playit, or whatever tunnel you use, point each address at that port on your machine. Use TCP and UDP.
+3. `/setup existing` to let friends start and stop containers you already have. Skip it if there are none.
+4. `/setup status` to check that nothing is missing.
 
-- **Servers you already have:** add their exact container names under `existing`. `address` is what friends type to join, and the bot only displays it.
-- **New servers:** the bot only uses the ports under `port_pools`, so your tunnels stay the same. Each port is one slot, and friends can pick one in `/create`. In playit, make a tunnel to each port on your Unraid machine and write its address next to it. Minecraft needs TCP. Vintage Story needs TCP and UDP.
+What you choose there wins over the container settings and `config.yml`. `config.yml` is still there for things like own games, mod uploads and how often backups are made.
 
 ## Games and mods
 
@@ -124,9 +123,9 @@ The name of each option is the container variable that it sets. The built-in gam
 
 ### Sharing one port between servers
 
-Set `share_ports: true` to let several servers use the same port, with one of them running at a time. When a friend starts a server while another one is running on that port, the bot offers a **Switch** button that saves and stops the running one first.
+`/setup ports` asks whether servers can share a port. Then one of them runs at a time. When a friend starts a server while another one is running on that port, the bot offers a **Switch** button that saves and stops the running one first.
 
-To share a port between different games, use the same port number in each game's pool:
+If each game needs its own address, for example because playit gives you one tunnel per game, leave `/setup ports` empty and use `config.yml`:
 
 ```yaml
 share_ports: true
@@ -143,6 +142,21 @@ port_pools:
 - If the address is the same for every game, write the ports once: `minecraft: &ports` above the list, then `vintagestory: *ports`.
 - A container under `existing` takes part when its port in Unraid is the same number. That does not work for containers on the `host` network or with their own IP address, because the bot cannot see their ports.
 - Turning sharing off again does not move servers that already share a port.
+
+## Backups
+
+- `/backup` makes one right away. Every server is also backed up once a day. The newest 3 are kept.
+- Minecraft keeps running during a backup. Other games are stopped for a moment, so automatic backups of those wait until the server is stopped.
+- `/restore` puts a server back. The files from just before that are moved to `gameservers/_deleted`, so nothing is lost.
+- Logs and caches are left out.
+- They are in `gameservers/_backups`. To keep them on another disk, add a path to the container with the container path `/backups`.
+- Change how often and how many in `config.yml`:
+
+  ```yaml
+  backups:
+    every_hours: 24   # 0 turns automatic backups off
+    keep: 3
+  ```
 
 ## Updates
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock
@@ -11,15 +12,17 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import bot as mod
+from backups import Backup
 from servers import BotError, PortBusy, Server, Slot, parse_config
+from settings import Settings
 
-GUILD, PLAYER, ADMIN = 1, 10, 20
+GUILD, PLAYER, ADMIN, OWNER = 1, 10, 20, 77
 SRV = Server("one", "running", "a.example:1", 5, "fake", "abc")
 
 
 def interaction(guild=GUILD, roles=(PLAYER,), kind=discord.InteractionType.application_command, done=False):
     i = MagicMock()
-    i.guild_id, i.type = guild, kind
+    i.guild_id, i.type, i.data = guild, kind, {"name": "start"}
     i.user = NS(id=5, roles=[NS(id=r) for r in roles], mention="<@5>")
     i.response = MagicMock(
         defer=AsyncMock(),
@@ -42,7 +45,10 @@ def interaction(guild=GUILD, roles=(PLAYER,), kind=discord.InteractionType.appli
 
 
 def make(admin=ADMIN):
-    b = mod.GameBot(MagicMock(), GUILD, PLAYER, admin)
+    settings = Settings(Path(tempfile.mkdtemp()) / "settings.json", {"guild_id": GUILD, "player_role": PLAYER, "admin_role": admin})
+    b = mod.GameBot(MagicMock(), MagicMock(), settings)
+    b.owners = {OWNER}
+    b.load_commands(GUILD)
     b.servers.template.return_value = NS(label="Fake", options=(), clean=lambda raw: raw)
     b.servers.missing_mods.return_value = []
     return b
@@ -58,7 +64,7 @@ def test_commands_are_only_registered_in_your_server():
         names = {c.name for c in b.tree.get_commands(guild=b.guild)}
         assert names == {
             *("servers", "start", "stop", "restart", "create", "settings", "delete"),
-            *("mods", "mod-upload", "mod-remove"),
+            *("mods", "mod-upload", "mod-remove", "backup", "restore", "setup"),
         }
         assert b.tree.get_commands() == []
         for c in b.tree.get_commands(guild=b.guild):
@@ -358,5 +364,166 @@ def test_unexpected_errors_do_not_leak():
         assert "secret" not in i.edit_original_response.await_args.kwargs["content"]
         await tree.on_error(i, NS(original=BotError("That name is taken.")))
         assert "taken" in i.edit_original_response.await_args.kwargs["content"]
+
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- /setup
+
+
+def test_only_the_owner_can_use_setup():
+    async def go():
+        b = make()
+        i = interaction(roles=[ADMIN, PLAYER])
+        i.data = {"name": "setup"}
+        assert not await b.tree.interaction_check(i)
+        assert "Only the owner" in i.response.send_message.await_args.args[0]
+        i = interaction(guild=999, roles=[])  # the owner, in a Discord server that is not set up yet
+        i.data, i.user.id = {"name": "setup"}, OWNER
+        assert await b.tree.interaction_check(i)
+        i.data = {"name": "start"}
+        assert not await b.tree.interaction_check(i)  # being the owner does not open the rest
+
+    asyncio.run(go())
+
+
+def test_other_discord_servers_only_get_setup():
+    async def go():
+        b = make()
+        b.load_commands(999)
+        assert [c.name for c in b.tree.get_commands(guild=discord.Object(999))] == ["setup"]
+
+    asyncio.run(go())
+
+
+def setup_command(bot, name, guild=GUILD):
+    group = bot.tree.get_command("setup", guild=discord.Object(guild))
+    group.to_dict(bot.tree)
+    return group.get_command(name), group
+
+
+async def open_form(bot, name, guild=GUILD):
+    cmd, group = setup_command(bot, name, guild)
+    i = interaction(guild=guild)
+    await cmd.callback(group, i)
+    form = i.response.send_modal.await_args.args[0]
+    data = form.to_dict()
+    assert len(data["title"]) <= 45 and 1 <= len(data["components"]) <= 5
+    for part in data["components"]:
+        assert len(part["label"]) <= 45 and len(part.get("description", "")) <= 100, part
+    return form
+
+
+def answers(form, *values):
+    for label, value in zip(form.children, values, strict=True):
+        if isinstance(label.component, discord.ui.TextInput):
+            label.component._value = value
+        else:
+            label.component._values = value
+    return interaction(guild=form_guild(form), kind=discord.InteractionType.modal_submit)
+
+
+def form_guild(form):
+    return getattr(form, "guild", GUILD)
+
+
+def fresh():
+    """A new install: only the token is known."""
+    settings = Settings(Path(tempfile.mkdtemp()) / "settings.json")
+    b = mod.GameBot(MagicMock(), MagicMock(), settings)
+    b.servers.config.get.return_value = parse_config("{}")
+    b.servers.list.return_value = []
+    b.servers.folder = Path("/")
+    b.register_commands = AsyncMock()
+    return b
+
+
+def test_first_setup_from_nothing():
+    async def go():
+        b = fresh()
+        assert not b.is_allowed(interaction()) and not b.is_admin(interaction(roles=[0]))
+        b.load_commands(GUILD)
+        form = await open_form(b, "general")
+        role = NS(id=PLAYER, mention="<@&10>")
+
+        everyone = answers(form, [NS(id=GUILD, mention="@everyone")], [], "2", "1", ["yes"])
+        with pytest.raises(BotError, match="Everyone"):
+            await form.on_submit(everyone)
+        with pytest.raises(BotError, match="number from 1 to 99"):
+            await form.on_submit(answers(form, [role], [], "0", "1", ["yes"]))
+        assert b.settings.chosen == {}
+
+        done = answers(form, [role], [], "2", "1", ["yes"])
+        await form.on_submit(done)
+        text = done.edit_original_response.await_args.kwargs["content"]
+        assert "Saved" in text and "/setup ports" in text
+        b.register_commands.assert_awaited_once()
+        assert b.is_allowed(interaction()) and not b.is_allowed(interaction(guild=2))
+        assert not b.is_admin(interaction(roles=[PLAYER, 0]))
+        assert (b.servers.max_running, b.servers.per_person, b.servers.minecraft_eula) == (2, 1, True)
+
+        await form.on_submit(answers(form, [role], [NS(id=ADMIN)], "2", "1", ["no"]))
+        assert b.register_commands.await_count == 1  # same Discord server, nothing to register
+        assert b.is_admin(interaction(roles=[ADMIN]))
+
+    asyncio.run(go())
+
+
+def test_setup_ports_and_existing():
+    async def go():
+        b = fresh()
+        b.load_commands(GUILD)
+        form = await open_form(b, "ports")
+        for bad in ("abc x", "80 x", "25570 a b", "25570 a\n25570 b"):
+            with pytest.raises(BotError):
+                await form.on_submit(answers(form, bad, ["yes"]))
+        await form.on_submit(answers(form, "25570 play1.example.com\n\n 25571", ["yes"]))
+        assert b.settings.overlay() == {"ports": {"25570": "play1.example.com", "25571": ""}, "share_ports": True}
+        await form.on_submit(answers(form, "", ["yes"]))
+        assert b.settings.overlay() == {}
+
+        form = await open_form(b, "existing")
+        i = answers(form, "Vintage-Story play1.example.com")
+        await form.on_submit(i)
+        assert b.settings.overlay() == {"existing": {"Vintage-Story": "play1.example.com"}}
+        assert "no container called `Vintage-Story`" in i.edit_original_response.await_args.kwargs["content"]
+
+        cmd, group = setup_command(b, "status")
+        i = interaction()
+        await cmd.callback(group, i)
+        text = i.edit_original_response.await_args.kwargs["content"]
+        assert "GameBot" in text and "Nobody can use the bot yet" in text and "no ports" in text
+
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- backups
+
+
+def test_backup_and_restore_commands(monkeypatch):
+    async def go():
+        monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+        b = make()
+        saved = Backup("20270101-120000.tar.gz", 1_800_000_000, 5 * 1024**2)
+        b.backups.make_for.return_value = (SRV, saved, "")
+        i = interaction()
+        await command(b, "backup").callback(i, "one")
+        b.backups.make_for.assert_called_once_with("one", 5, False)
+        assert "5.0 MB" in i.edit_original_response.await_args.kwargs["content"]
+
+        b.servers.find_owned.return_value = SRV
+        b.backups.list.return_value = [saved]
+        with pytest.raises(BotError, match="does not exist"):
+            await command(b, "restore").callback(interaction(), "one", "other")
+        i = interaction()
+        await command(b, "restore").callback(i, "one", saved.file)
+        b.backups.restore.assert_not_called()  # only after the button
+        view = i.edit_original_response.await_args.kwargs["view"]
+        b.backups.restore.return_value = (SRV, "")
+        b.servers.status_of.return_value = "running"
+        press = interaction()
+        await view.children[0].callback(press)
+        b.backups.restore.assert_called_once_with("one", 5, False, saved.file)
+        assert "is up" in press.followup.send.await_args.args[0]
 
     asyncio.run(go())

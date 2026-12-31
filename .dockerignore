@@ -1,6 +1,6 @@
 *
-!bot.py
-!servers.py
+!*.py
 !templates.yml
 !config.default.yml
 !requirements.txt
+!LICENSE
