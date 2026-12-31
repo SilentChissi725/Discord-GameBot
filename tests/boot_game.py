@@ -33,9 +33,13 @@ def say(*what) -> None:
     print(time.strftime("%H:%M:%S"), *what, flush=True)
 
 
+NOISE = re.compile(r"shader|\[ALLOC_|Peak |Requested Block|Overflow Count|corefonts|^\s*$", re.I)
+
+
 def lines(container, last: int) -> list[str]:
-    text = container.logs(tail=last).decode("utf-8", "replace")
-    return [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", x).strip()[:240] for x in re.split(r"[\r\n]+", text)]
+    text = container.logs(tail=20_000).decode("utf-8", "replace")
+    found = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", x).strip()[:240] for x in re.split(r"[\r\n]+", text)]
+    return [x for x in found if not NOISE.search(x)][-last:]
 
 
 def listening(container) -> dict[str, set[int]]:
@@ -89,7 +93,11 @@ def show_files(servers, template) -> None:
     for path in template.files:
         inside = max((d for d in template.data if path.startswith(d + "/")), key=len)
         file = servers.folder / "ci-test" / template.data[inside] / path[len(inside) + 1 :]
-        say(f"--- {path}\n{file.read_text()[:3000] if file.exists() else 'MISSING'}")
+        text = file.read_text() if file.exists() else "MISSING"
+        if len(text) > 3000:  # the game added its own settings; show only ours
+            ours = [re.sub(r"\s", "", x).split("{{")[0] for x in template.files[path].split("\n") if "{{" in x]
+            text = "\n".join(x for x in text.split("\n") if re.sub(r"\s", "", x).startswith(tuple(ours)))
+        say(f"--- {path}\n{text}")
 
 
 def main() -> None:
@@ -125,7 +133,8 @@ def main() -> None:
                     problems.append(f"nothing listens on {port}/{proto}")
             say(f"Steam question on {port}:", ask_steam(port))
         stats = container.stats(stream=False)["memory_stats"]
-        say("Memory in use:", stats.get("usage", 0) // 10**6, "MB")
+        cache = stats.get("stats", {}).get("inactive_file", 0)
+        say("Memory in use:", (stats.get("usage", 0) - cache) // 10**6, "MB")
     show_files(servers, template)
 
     began = time.time()
@@ -141,6 +150,8 @@ def main() -> None:
     for sub in template.data.values():
         if sub not in template.backup_skip:
             os.system(f"cd {root}/{sub} && echo '== kept in backups: {sub}' && find . -type f | grep -v /Logs/ | head -60; ls -ln . | head")
+
+    os.system(f"ls {root}/server/Content/CustomWorlds {root}/server/serverconfig.xml 2>/dev/null")
 
     if ready:
         changed = {**json.loads(servers.find("ci-test").values), **({"PASSWORD": "other-67890"} if "PASSWORD" in raw else {})}

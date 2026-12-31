@@ -4,10 +4,11 @@ name: Try the games
 # the test itself changes, or by hand.
 on:
   push:
-    paths: ["templates/**", "tests/boot_game.py", ".github/workflows/games.yml"]
+    paths: ["templates/**"]
   workflow_dispatch:
     inputs:
       games: {description: "Games to try, with commas. Empty: all", default: ""}
+      minutes: {description: "How long a game may take to start", default: "90"}
 
 permissions:
   contents: read
@@ -51,7 +52,7 @@ jobs:
       - name: Start it
         env:
           GAME: ${{ matrix.game }}
-          MINUTES: ${{ matrix.game == 'space-engineers' && 100 || 50 }}
+          MINUTES: ${{ inputs.minutes || 90 }}
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements.txt

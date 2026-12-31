@@ -26,7 +26,7 @@ A Discord bot that lets friends create, start and stop game servers on your Unra
 2. Under **Installation**, set **Install Link** to **None**. Then turn **Public Bot** off under **Bot**, so that only you can add it.
 3. Under **Bot**, choose **Reset Token** and copy the token. Keep it secret.
 4. Open this link with your Application ID filled in, and add the bot to your Discord server:
-   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=3072`
+   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=274877910016`
 
 ### 2. Unraid
 
