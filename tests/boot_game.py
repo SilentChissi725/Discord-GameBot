@@ -140,6 +140,16 @@ def main() -> None:
         say("Memory in use:", (stats.get("usage", 0) - cache) // 10**6, "MB")
     show_files(servers, template)
 
+    if os.environ.get("LOOK"):
+        for command in template.before_stop:
+            say("before_stop:", container.exec_run(command))
+        for _ in range(6):
+            with_threads = "for p in /proc/[0-9]*; do echo $p $(tr '\\0' ' ' < $p/cmdline | cut -c1-90) $(grep -E '^(State|PPid|Threads)' $p/status | tr '\\n' ' '); done; echo; pidof 7DaysToDieServer.x86_64"
+            try:
+                say(container.exec_run(["bash", "-c", with_threads]).output.decode())
+            except docker.errors.APIError as exc:
+                say(exc)
+            time.sleep(4)
     began = time.time()
     servers.stop("ci-test")
     container.reload()
