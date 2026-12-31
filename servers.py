@@ -527,7 +527,7 @@ class Servers:
         try:
             container.start()
             container.reload()
-            # After a failed start, newer Docker versions can start a container without its ports.
+            # After a failed start, some Docker versions start a container without its ports.
             on_bridge = container.attrs["HostConfig"]["NetworkMode"] in ("default", "bridge")
             if wanted and on_bridge and container.attrs["State"]["Running"]:
                 if not set(_bindings(container.attrs["NetworkSettings"].get("Ports"))):

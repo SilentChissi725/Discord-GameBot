@@ -211,7 +211,7 @@ def test_port_taken_outside_docker_cleans_up(world):
 
 
 def test_never_runs_without_its_port(world):
-    """Docker 29 starts a container without its ports when the first try failed."""
+    """Some Docker versions start a container without its ports when the first try failed."""
     import socket
 
     s = world()
