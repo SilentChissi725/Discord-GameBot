@@ -1,0 +1,20 @@
+name: Steam check
+on: {push: {branches: [steam-check]}}
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          docker pull -q cm2network/steamcmd:latest
+          try() { echo "=== $*"; docker run --rm "$@" cm2network/steamcmd:latest bash -c './steamcmd.sh +login anonymous +quit 2>&1 | tail -4; echo "exit ${PIPESTATUS[0]}"'; }
+          curl -sS -m 10 -o /dev/null -w 'cdn %{http_code}\n' http://media.steampowered.com/client/steam_cmd_linux || true
+          curl -sS -m 10 -o /dev/null -w 'client-update %{http_code}\n' https://client-update.steamstatic.com/steam_cmd_linux || true
+          try
+          try --cap-drop NET_RAW
+          try --security-opt no-new-privileges:true
+          try --pids-limit 2048
+          try --memory 6g --memory-swap 6g --cpus 2
+          try -t -i
+          try -t
+          try --network host
