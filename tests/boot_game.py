@@ -91,6 +91,24 @@ def zipped(files: dict[str, str]) -> bytes:
     return data.getvalue()
 
 
+def fetch(url: str, data: bytes | None = None) -> bytes:
+    asked = urllib.request.Request(url, data, {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) GameBot test"})
+    with urllib.request.urlopen(asked, timeout=60) as page:
+        return page.read()
+
+
+def fresh_mod(app: int) -> str:
+    """A small mod that was updated lately, because games refuse old ones."""
+    page = fetch(f"https://steamcommunity.com/workshop/browse/?appid={app}&browsesort=lastupdated&section=readytouseitems").decode()
+    ids = list(dict.fromkeys(re.findall(r"filedetails/\?id=(\d+)", page)))[:20]
+    asked = "&".join([f"itemcount={len(ids)}", *(f"publishedfileids[{n}]={i}" for n, i in enumerate(ids))])
+    found = json.loads(fetch("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", asked.encode()))
+    details = [d for d in found["response"]["publishedfiledetails"] if d.get("result") == 1]
+    best = min(details, key=lambda d: int(d["file_size"]))
+    say("Mod to try:", best["publishedfileid"], best["title"], best["file_size"], "bytes, updated", time.ctime(best["time_updated"]))
+    return best["publishedfileid"]
+
+
 def upload(servers, key: str) -> str | None:
     """Sends a mod through the bot and returns what the game should say about it."""
     if key == "7-days-to-die":
@@ -98,10 +116,8 @@ def upload(servers, key: str) -> str | None:
         say("Uploaded:", servers.save_mod("ci-test", 1, True, "pack.zip", pack))
         return "Loaded Mod: CiTestMod"
     if key == "valheim":
-        with urllib.request.urlopen("https://thunderstore.io/api/experimental/package/ValheimModding/Jotunn/") as page:
-            url = json.load(page)["latest"]["download_url"]
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "GameBot test"})) as page:
-            say("Uploaded:", servers.save_mod("ci-test", 1, True, "Jotunn.zip", page.read()))
+        url = json.loads(fetch("https://thunderstore.io/api/experimental/package/ValheimModding/Jotunn/"))["latest"]["download_url"]
+        say("Uploaded:", servers.save_mod("ci-test", 1, True, "Jotunn.zip", fetch(url)))
         return "Jotunn"
     return None
 
@@ -151,6 +167,8 @@ def main() -> None:
     expected = None
     if key in LINKS:
         raw[LINKS[key][0]], expected = LINKS[key][1:]
+        if key == "conan-exiles" and not os.environ.get("OLD_MOD"):
+            expected = raw["WS_CONTENT"] = fresh_mod(440900)
     began = time.time()
     made = servers.create(key, "ci-test", 1, raw=raw)
     say(f"Created {made.name} at {made.address!r}, image {client.images.get(template.image).attrs['Size'] // 10**6} MB")
@@ -195,6 +213,14 @@ def main() -> None:
 
     os.system(f"echo Files with the password:; grep -rIl secret-12345 {root} | head")
     os.system(f"ls {root}/server/Content/CustomWorlds {root}/server/serverconfig.xml 2>/dev/null")
+
+    for look in ("server/serverconfig.xml", "world/ci-test/worldconfig.json", "world/Server/gamebot.ini",
+                 "world/Server/gamebot_SandboxVars.lua", "world/Saves/ci-test/Sandbox_config.sbc", "serverconfig.json",
+                 "world/ServerConfig.json", "world/Config/LinuxServer/ServerSettings.ini"):
+        if (root / look).is_file():
+            print(f"=== {look}\n{(root / look).read_text('utf-8', 'replace')[:30000]}")
+    if key == "project-zomboid" and ready:
+        print(container.client.containers.run(template.image, ["-c", "ls /home/steam/pz-dedicated/media/lua/shared/Sandbox"], entrypoint="bash", remove=True).decode())
 
     if ready:
         changed = {**json.loads(servers.find("ci-test").values), **({"PASSWORD": "other-67890"} if "PASSWORD" in raw else {})}
