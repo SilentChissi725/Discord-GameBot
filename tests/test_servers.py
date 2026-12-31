@@ -1006,10 +1006,14 @@ def test_settings_files_follow_the_form(world, client):
     assert "Password=\n" in ini.read_text() and "Players=9\n" in ini.read_text() and "<id>z</id>" in xml.read_text()
     assert env_of(client, "GameBot-one")["ARGS"] == "+name one"
 
-    before = ini.read_text()
+    ini.write_bytes(b"Password=\nMotto=caf\xe9\n[Server]\n")  # not every game writes UTF-8
+    s.configure("one", ALICE, False, {"PASSWORD": "last", "PLAYERS": "9", "ADMIN": "z"})
+    assert ini.read_bytes() == b"Password=last\nMotto=caf\xe9\n[Server]\n"
+
+    before = ini.read_bytes()
     s.stop("one")
     s.start("one")
-    assert ini.read_text() == before
+    assert ini.read_bytes() == before
     # The game itself is not kept after /delete; the world is.
     s.delete("one", ALICE, False)
     kept = next((world.games / "_deleted").iterdir())

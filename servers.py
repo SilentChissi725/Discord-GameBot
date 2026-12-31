@@ -1092,7 +1092,7 @@ class Servers:
                 else:
                     content = game_files.changed_text(path, text, answers, {"NAME": name, **before}, now)
                 if content != now:
-                    self._replace_file(fd, parts[-1], content.encode(), t.owner)
+                    self._replace_file(fd, parts[-1], content.encode("utf-8", "surrogateescape"), t.owner)
 
     @staticmethod
     def _read_file(folder: int, name: str) -> str | None:
