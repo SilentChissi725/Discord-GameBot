@@ -32,13 +32,19 @@ PREFIX = "game-"
 BUILTIN = Path(__file__).with_name("templates.yml")
 LABEL = "gamebot."
 STOP_SECONDS = 90
-PORT_TAKEN = "Its port is being used by something else. Ask the admin."
 READY_LOG_SECONDS = 30 * 60  # after this, stop reading logs and assume it is up
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 
 
 class BotError(Exception):
     """A problem whose text is safe to show in Discord."""
+
+
+class PortTaken(BotError):
+    """Something that friends cannot control is using the port."""
+
+    def __init__(self):
+        super().__init__("Its port is being used by something else. Ask the admin.")
 
 
 class PortBusy(BotError):
@@ -496,7 +502,7 @@ class Servers:
             if holder:
                 self.client.containers.get(holder.container_id).stop(timeout=STOP_SECONDS)
             try:
-                self._start(server.container_id)
+                self._start_or_rebuild(server)
             except BotError as exc:
                 if holder:
                     raise BotError(f"{exc} **{holder.name}** is stopped. `/start` brings it back.") from exc
@@ -523,22 +529,35 @@ class Servers:
         for other in self.client.containers.list(ignore_removed=True):
             if wanted & set(_bindings(other.attrs["NetworkSettings"].get("Ports"))):
                 log.error("%s cannot start: %s is using its port", container.name, other.name)
-                raise BotError(PORT_TAKEN)
+                raise PortTaken()
         try:
             container.start()
             container.reload()
-            # After a failed start, some Docker versions start a container without its ports.
+            # After a failed start, some Docker versions start the container without its ports,
+            # and keep doing so. _start_or_rebuild repairs that.
             on_bridge = container.attrs["HostConfig"]["NetworkMode"] in ("default", "bridge")
             if wanted and on_bridge and container.attrs["State"]["Running"]:
                 if not set(_bindings(container.attrs["NetworkSettings"].get("Ports"))):
                     container.stop(timeout=10)
                     log.error("%s started without its port, so it was stopped again", container.name)
-                    raise BotError(PORT_TAKEN)
+                    raise PortTaken()
         except APIError as exc:
             log.error("Docker could not start %s: %s", container_id[:12], exc)
             if "port is already allocated" in str(exc) or "address already in use" in str(exc):
-                raise BotError(PORT_TAKEN) from exc
+                raise PortTaken() from exc
             raise BotError("Docker could not start it. The admin can see why in the bot log.") from exc
+
+    def _start_or_rebuild(self, server: Server) -> None:
+        """A container that failed on its port is made again, so that the next start is a clean one."""
+        try:
+            self._start(server.container_id)
+        except PortTaken:
+            template = self.config.get().templates.get(server.template)
+            if template:
+                self._rebuild(server, template, json.loads(server.values))
+            else:
+                log.error("If %s stays unreachable later, open it in Unraid and press Apply", server.name)
+            raise
 
     def _check_running_limit(self, leaving: Server | None = None) -> None:
         running = [s.name for s in self.list() if s.running and s != leaving]
@@ -727,24 +746,30 @@ class Servers:
         self._pull(template.image_for(values))
         with self._lock:
             server, template, _ = self.current_settings(name, user_id, is_admin)
-            old = self.client.containers.get(server.container_id)
-            port = int(old.labels[f"{LABEL}port"])
             if server.running:
-                old.stop(timeout=STOP_SECONDS)
-            old.rename(f"{PREFIX}{server.name}-old")
+                self.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
             try:
-                self._new_container(template, server.name, server.owner_id, port, values)
-            except Exception as exc:
-                old.rename(PREFIX + server.name)
+                self._rebuild(server, template, values)
+            except BotError:
                 if server.running:
-                    old.start()
-                log.error("Could not change %s: %s", server.name, exc)
-                raise BotError("That did not work, so nothing was changed.") from exc
-            old.remove()
-            changed = self.find(server.name)
+                    self._start(server.container_id)
+                raise
             if server.running:
-                self._start(changed.container_id)
+                self._start_or_rebuild(self.find(server.name))
             return self.find(server.name)
+
+    def _rebuild(self, server: Server, template: Template, values: dict[str, str]) -> None:
+        """Swaps a stopped container for a new one. If that fails, the old one is put back."""
+        old = self.client.containers.get(server.container_id)
+        port = int(old.labels[f"{LABEL}port"])
+        old.rename(f"{PREFIX}{server.name}-old")
+        try:
+            self._new_container(template, server.name, server.owner_id, port, values)
+        except Exception as exc:
+            old.rename(PREFIX + server.name)
+            log.error("Could not rebuild %s: %s", server.name, exc)
+            raise BotError("That did not work, so nothing was changed.") from exc
+        old.remove()
 
     # ---- mods
 

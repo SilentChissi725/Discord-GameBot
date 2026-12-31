@@ -210,7 +210,7 @@ def test_port_taken_outside_docker_cleans_up(world):
     world().create("fake", "one", ALICE)
 
 
-def test_never_runs_without_its_port(world):
+def test_never_runs_without_its_port(world, client):
     """Some Docker versions start a container without its ports when the first try failed."""
     import socket
 
@@ -226,6 +226,9 @@ def test_never_runs_without_its_port(world):
                 s.start("one")
             assert not s.find("one").running
     assert s.start("one") and s.find("one").running
+    ports = client.containers.get("game-one").attrs["NetworkSettings"]["Ports"]
+    assert ports["25565/tcp"][0]["HostPort"] == "39570"
+    assert [c.name for c in client.containers.list(all=True) if "game-one" in c.name] == ["game-one"]
 
 
 def test_ready_log(world, client):
