@@ -160,13 +160,13 @@ def main() -> None:
     folder = Path(os.environ.get("GAMES", "/tmp/games"))
     folder.mkdir(parents=True, exist_ok=True)
     config = folder.parent / "config.yml"
-    config.write_text("port_pools: {}\n")
+    config.write_text("port_pools: {vintagestory: {1: test}}\n")
     client = docker.from_env()
     config_file = mod.ConfigFile(config)
     template = config_file.get().templates[key]
     ports = os.environ.get("ADDRESS") or ",".join(str(p) for p, _ in template.ports)
     if template.ports:
-        config.write_text(f'port_pools: {{all: {{"{ports}": "test"}}}}\n')
+        config.write_text(f'port_pools: {{all: {{"{ports}": "test"}}, vintagestory: {{"{ports}": "test"}}}}\n')
     servers = mod.Servers(client, mod.ConfigFile(config), folder, str(folder))
     raw = {o.key: ANSWERS[o.key] for o in template.options if o.key in ANSWERS}
     expected = None
