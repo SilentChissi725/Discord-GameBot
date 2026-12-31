@@ -1,0 +1,59 @@
+label: Factorio
+image: factoriotools/factorio:stable
+data: /factorio
+port: 34197
+protocols: [udp]
+memory: 4g
+cpus: 2
+ready_log: changing state from(CreatingGame) to(InGame)
+mods: {folder: mods, files: [.zip]}
+env: {PUID: 99, PGID: 100}
+files:
+  /factorio/config/server-settings.json: |
+    {
+      "name": "{{NAME}}",
+      "description": "",
+      "tags": [],
+      "max_players": 0,
+      "visibility": {"public": false, "lan": false},
+      "username": "",
+      "password": "",
+      "token": "",
+      "game_password": "{{PASSWORD}}",
+      "require_user_verification": true,
+      "max_upload_in_kilobytes_per_second": 0,
+      "max_upload_slots": 5,
+      "ignore_player_limit_for_returning_players": false,
+      "allow_commands": "admins-only",
+      "autosave_interval": 10,
+      "autosave_slots": 5,
+      "afk_autokick_interval": 0,
+      "auto_pause": true,
+      "only_admins_can_pause_the_game": true,
+      "autosave_only_on_server": true
+    }
+  /factorio/config/server-adminlist.json: |
+    [
+      [["{{ADMIN}}"]]
+    ]
+options:
+  PRESET:
+    label: Map
+    hint: Only counts for a new world.
+    choices:
+      default: Normal
+      rich-resources: Rich resources
+      rail-world: Rail world
+      ribbon-world: Ribbon world
+      marathon: Marathon
+      death-world: Death world
+      death-world-marathon: Death world marathon
+  DLC_SPACE_AGE:
+    label: Space Age
+    hint: With it, every player needs the expansion.
+    choices: {false: Without Space Age, true: With Space Age}
+  PASSWORD: {label: Password to join (optional)}
+  ADMIN:
+    label: Your Factorio username
+    hint: Makes you admin in the game.
+    match: '[A-Za-z0-9_.-]{1,60}'

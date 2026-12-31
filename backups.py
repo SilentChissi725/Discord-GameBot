@@ -123,7 +123,10 @@ class Backups:
 
     def _check_space(self, server: Server) -> None:
         size = 0
-        for folder, _, files in os.walk(self.servers.folder / server.name):
+        top = self.servers.folder / server.name
+        for folder, inside, files in os.walk(top):
+            if Path(folder) == top:
+                inside[:] = [f for f in inside if f not in self._template(server).backup_skip]
             for file in files:
                 try:
                     size += os.lstat(os.path.join(folder, file)).st_size
@@ -214,7 +217,8 @@ class Backups:
             current.rename(aside)
             try:
                 current.mkdir()
-                os.chown(current, UNRAID_UID, UNRAID_GID)
+                template = self.servers.config.get().templates.get(server.template)
+                os.chown(current, *(template.owner if template else (UNRAID_UID, UNRAID_GID)))
                 self._run(
                     ["busybox", "tar", "-xzf", f"/backup/{file}", "-C", "/data"],
                     {
@@ -228,6 +232,9 @@ class Backups:
                 if server.running:
                     self._start_again(server)
                 raise
+            for kept in template.backup_skip if template else ():  # saves downloading the game again
+                if (aside / kept).is_dir() and not (current / kept).exists():
+                    (aside / kept).rename(current / kept)
             log.info("Restored %s from %s", server.name, file)
             return server, self._start_again(server) if server.running else ""
 

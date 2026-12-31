@@ -1,0 +1,21 @@
+# Players join with a Game ID, through Steam. This game needs no port and no tunnel.
+
+label: Core Keeper
+image: escaping/core-keeper-dedicated
+data: {/home/steam/core-keeper-data: world, /home/steam/core-keeper-dedicated: server}
+join_code: GAME_ID
+memory: 6g
+cpus: 2
+ready_log: 'Started session with info:'
+backup: {skip: [server]}
+env: {WORLD_NAME: '{{NAME}}', PUID: 99, PGID: 100}
+options:
+  WORLD_MODE:
+    label: World
+    hint: Only counts for a new world.
+    choices: {0: Normal, 1: Hard, 2: Creative, 4: Casual}
+  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  WORLD_SEED:
+    label: Seed (optional)
+    hint: Only counts for a new world.
+    match: '[A-Za-z0-9 _-]{1,40}'

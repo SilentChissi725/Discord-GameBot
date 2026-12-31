@@ -1,0 +1,44 @@
+# Password: at least 5 characters, or Valheim refuses to start.
+
+label: Valheim
+image: ghcr.io/community-valheim-tools/valheim-server
+data: {/config: config, /opt/valheim: server}
+ports: 2456-2457
+protocols: [udp]
+memory: 6g
+cpus: 3
+ready_log: Game server connected
+mods: {folder: config/bepinex/plugins, files: [.dll]}
+backup: {skip: [server]}     # the game itself; it is downloaded again if it is missing
+env:
+  SERVER_NAME: '{{NAME}}'
+  WORLD_NAME: '{{NAME}}'
+  SERVER_PUBLIC: false       # the public list would show your own IP address
+  SERVER_ARGS: -preset {{PRESET}}
+  BACKUPS: false             # the bot makes them
+  PUID: 99
+  PGID: 100
+options:
+  SERVER_PASS:
+    label: Password to join
+    hint: 5 letters or numbers, or more. It cannot be part of the server's name.
+    match: '[A-Za-z0-9_.!-]{5,50}'
+    required: true
+  PRESET:
+    label: Difficulty
+    choices:
+      normal: Normal
+      casual: Casual
+      easy: Easy
+      hard: Hard
+      hardcore: Hardcore
+      immersive: Immersive (no map, no portals)
+      hammer: Hammer (free building)
+  BEPINEX:
+    label: Mods
+    hint: Upload them with /mod-upload. Most mods are needed by every player too.
+    choices: {false: 'No mods', true: Mods (BepInEx)}
+  ADMINLIST_IDS:
+    label: Your SteamID, to be admin (optional)
+    hint: 17 numbers. steamid.io shows yours.
+    match: '\d{17}'

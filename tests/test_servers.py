@@ -970,7 +970,8 @@ def test_backup_and_restore_while_running(world, client, store):
     assert remark == "" and s.find("one").running
     world_file = world.games / "one" / "level.dat"
     assert world_file.read_text() == "good" and (world_file.stat().st_uid, world_file.stat().st_gid) == (99, 100)
-    assert not (world.games / "one" / "later.txt").exists() and not (world.games / "one" / "logs").exists()
+    assert not (world.games / "one" / "later.txt").exists()
+    assert (world.games / "one" / "logs" / "latest.log").exists()  # not in the backup, so left alone
     kept = list((world.games / "_deleted").glob("one-before-restore-*/level.dat"))
     assert [k.read_text() for k in kept] == ["ruined"]
     seen = client.containers.get("GameBot-one").exec_run("cat /data/level.dat").output

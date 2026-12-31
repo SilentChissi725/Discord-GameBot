@@ -1,0 +1,38 @@
+# The makers advise 16 GB of memory for this one.
+
+label: Conan Exiles
+image: ghcr.io/ich777/steamcmd:conanexiles
+data:
+  /serverdata/steamcmd: steamcmd
+  /serverdata/serverfiles: server
+  /serverdata/serverfiles/ConanSandbox/Saved: world
+ports: 7777-7778,27015
+protocols: [udp]
+memory: 16g
+cpus: 4
+ready_log: LogServerStats
+backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
+env: {GAME_ID: 443030, UID: 99, GID: 100}
+files:
+  /serverdata/serverfiles/ConanSandbox/Saved/Config/LinuxServer/Engine.ini: |
+    [OnlineSubsystem]
+    ServerName={{NAME}}
+    ServerPassword={{PASSWORD}}
+  /serverdata/serverfiles/ConanSandbox/Saved/Config/LinuxServer/ServerSettings.ini: |
+    [ServerSettings]
+    AdminPassword={{ADMIN_PASSWORD}}
+    PVPEnabled={{PVP}}
+options:
+  PASSWORD:
+    label: Password to join
+    hint: This server is in the public list, so it needs one. Letters and numbers.
+    match: '[A-Za-z0-9_.!-]{4,50}'
+    required: true
+  ADMIN_PASSWORD:
+    label: Password to become admin in the game
+    hint: Letters and numbers.
+    match: '[A-Za-z0-9_.!-]{5,50}'
+    required: true
+  PVP:
+    label: Players can hurt each other
+    choices: {False: 'No', True: 'Yes'}

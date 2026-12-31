@@ -1,0 +1,52 @@
+label: 7 Days to Die
+image: ghcr.io/ich777/steamcmd:7dtd
+data:
+  /serverdata/steamcmd: steamcmd
+  /serverdata/serverfiles: server
+  /serverdata/serverfiles/User: world
+ports: [26900/tcp, 26900/udp, 26901/udp, 26902/udp]
+memory: 12g
+cpus: 4
+ready_log: StartGame done
+backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
+env:
+  GAME_ID: 294420
+  GAME_PARAMS: -logfile -
+  SERVERCONFIG: User/gamebot.xml
+  UID: 99
+  GID: 100
+files:
+  /serverdata/serverfiles/User/gamebot.xml: |
+    <?xml version="1.0"?>
+    <ServerSettings>
+      <property name="ServerName" value="{{NAME}}"/>
+      <property name="ServerPassword" value="{{PASSWORD}}"/>
+      <property name="ServerPort" value="26900"/>
+      <property name="ServerVisibility" value="0"/>
+      <property name="ServerDisabledNetworkProtocols" value="SteamNetworking"/>
+      <property name="ServerMaxPlayerCount" value="{{MAX_PLAYERS}}"/>
+      <property name="WebDashboardEnabled" value="false"/>
+      <property name="TelnetEnabled" value="false"/>
+      <property name="UserDataFolder" value="/serverdata/serverfiles/User"/>
+      <property name="GameWorld" value="{{GAME_WORLD}}"/>
+      <property name="WorldGenSeed" value="{{NAME}}"/>
+      <property name="WorldGenSize" value="6144"/>
+      <property name="GameName" value="{{NAME}}"/>
+      <property name="GameDifficulty" value="{{DIFFICULTY}}"/>
+      <property name="EACEnabled" value="{{EAC}}"/>
+    </ServerSettings>
+options:
+  PASSWORD: {label: Password to join (optional), match: '[A-Za-z0-9_.!-]{1,50}'}
+  GAME_WORLD:
+    label: World
+    hint: Another choice later starts another world.
+    choices: {Navezgane: Navezgane (made by hand), RWG: Random world (takes longer to make)}
+  DIFFICULTY:
+    label: Difficulty
+    choices: {0: Scavenger (easiest), 1: Adventurer, 2: Nomad, 3: Warrior, 4: Survivalist, 5: Insane}
+    default: 1
+  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  EAC:
+    label: Easy Anti-Cheat
+    hint: Mods with code only work without it.
+    choices: {true: 'On', false: 'Off'}

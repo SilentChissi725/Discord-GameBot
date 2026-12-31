@@ -1,0 +1,69 @@
+# There is no Linux version of this server. The image runs the Windows one, so the first
+# start takes 30 to 60 minutes, and it needs about 15 GB of disk space.
+
+label: Space Engineers
+image: ludix0/space-engineers
+data:
+  /home/steam/se_config: config
+  /home/steam/se_saves: world
+  /home/steam/se_server: server
+  /home/steam/wineprefix: wine
+  /home/steam/steamcmd: steamcmd
+port: 27016
+protocols: [udp]
+memory: 12g
+cpus: 4
+backup: {skip: [server, wine, steamcmd]}   # downloaded or made again if they are missing
+env: {GAME_PORT: 27016, SHUTDOWN_TIMEOUT: 80, PUID: 99, PGID: 100}
+files:
+  /home/steam/se_config/SpaceEngineers-Dedicated.cfg: |
+    <?xml version="1.0"?>
+    <MyConfigDedicated xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <SessionSettings>
+        <GameMode>{{GAME_MODE}}</GameMode>
+        <OnlineMode>PUBLIC</OnlineMode>
+        <MaxPlayers>{{MAX_PLAYERS}}</MaxPlayers>
+        <AutoSaveInMinutes>5</AutoSaveInMinutes>
+        <EnableSaving>true</EnableSaving>
+        <MaxBackupSaves>5</MaxBackupSaves>
+      </SessionSettings>
+      <LoadWorld />
+      <PremadeCheckpointPath>Z:\home\steam\se_server\Content\CustomWorlds\{{SCENARIO}}</PremadeCheckpointPath>
+      <IP>0.0.0.0</IP>
+      <SteamPort>8766</SteamPort>
+      <ServerPort>27016</ServerPort>
+      <Administrators>
+        [[<unsignedLong>{{ADMIN}}</unsignedLong>]]
+      </Administrators>
+      <Banned />
+      <GroupID>0</GroupID>
+      <ServerName>{{NAME}}</ServerName>
+      <WorldName>{{NAME}}</WorldName>
+      <PauseGameWhenEmpty>true</PauseGameWhenEmpty>
+      <AutoRestartEnabled>false</AutoRestartEnabled>
+      <AutoUpdateEnabled>false</AutoUpdateEnabled>
+      <IgnoreLastSession>false</IgnoreLastSession>
+      <ServerPasswordHash>{{PASSWORD:hash}}</ServerPasswordHash>
+      <ServerPasswordSalt>{{PASSWORD:salt}}</ServerPasswordSalt>
+      <RemoteApiEnabled>false</RemoteApiEnabled>
+      <Plugins />
+    </MyConfigDedicated>
+options:
+  PASSWORD:
+    label: Password to join
+    hint: This server is in the public list, so it needs one.
+    match: '[ -~]{4,50}'
+    required: true
+  SCENARIO:
+    label: World
+    hint: Only counts for a new world.
+    choices: [Star System]
+  GAME_MODE:
+    label: Game mode
+    hint: Only counts for a new world.
+    choices: {Survival: Survival, Creative: Creative}
+  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  ADMIN:
+    label: Your SteamID, to be admin (optional)
+    hint: 17 numbers. steamid.io shows yours.
+    match: '\d{17}'
