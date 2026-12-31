@@ -18,6 +18,12 @@ data: /data                      # "Container Path" of the folder with the world
 port: 7777                       # "Container Port" that players connect to
 protocols: [udp]                 # tcp, udp or [tcp, udp]
 
+# Does the game need more ports? Write "ports" instead of "port", the main one first:
+#   ports: 7777-7779             # a row
+#   ports: [7777, 7780, 27015]   # or a list
+#   ports: [7777/udp, 27015/tcp] # each with its own protocol
+# Then /setup ports needs an address with at least that many ports.
+
 memory: 6g                       # the most this server can ever use
 cpus: 3                          # processor cores
 

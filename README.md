@@ -111,8 +111,6 @@ options:                   # variables that friends fill in, up to 5
     required: true
 ```
 
-Games that need several ports are not supported yet.
-
 **To change a built-in game,** make a file with the same name that holds only what differs. The rest is still updated with the bot. For example `templates/minecraft.yml`:
 
 ```yaml
@@ -123,6 +121,55 @@ env: {MEMORY: 8G, MAX_PLAYERS: 10}
 To hide it, write `enabled: false`. If the file contains an `image`, it replaces the built-in game completely.
 
 Changes count for new servers. For an existing one, open `/settings` and submit the form. Keep a game's file for as long as it has servers.
+
+### Straight from Unraid's Apps
+
+You can also use the template of an app as it is:
+
+1. Install the game once in Unraid. You can remove the container again afterwards.
+2. Copy its template to the `templates` folder, for example:
+
+   ```
+   cp /boot/config/plugins/dockerMan/templates-user/my-Valheim.xml /mnt/user/appdata/gamebot/templates/
+   ```
+
+3. Run `/setup status`.
+
+The image, ports, folders and variables are taken over. Server names and passwords become questions on the form. Web pages, RCON and other admin ports are left out, so that they do not end up on the internet.
+
+**Look at the password variables**, because app templates often come with a standard admin password that everybody knows. Change it in Unraid before you copy the template, or in a file next to it. That file has the same name without `my-`, and holds only what differs. For example `templates/Valheim.yml`:
+
+```yaml
+memory: 6g
+env: {ADMIN_PASSWORD: something-long}
+options:
+  WORLD_NAME: {label: World name, default: MyWorld}
+```
+
+Apps that need full access to the machine or start commands are refused.
+
+### Games with several ports
+
+Write `ports` instead of `port` in the game's file, with the main port first:
+
+```yaml
+ports: 7777-7779               # a row
+ports: [7777, 7780, 27015]     # or a list
+ports: [7777/udp, 27015/tcp]   # each with its own protocol
+```
+
+The game then needs an address with at least as many ports. Add it in `/setup ports`:
+
+```
+25570 play1.example.com
+7777-7779 play2.example.com
+8000,8005,27015 play3.example.com
+```
+
+- They are matched in order: the game's first port gets the first port of the address, and so on. The numbers do not have to be the same.
+- In playit, make one TCP+UDP tunnel for `7777-7779`, with port count 3 and local port 7777. Its ports are always in a row, so use a list only if you forward ports in another way.
+- Games with one port can use these addresses too. The bot picks a shorter one first.
+- Some games tell players which port to use. Those only work if the port in the game, on your machine and on the internet is the same number.
 
 ### Sharing one port between servers
 

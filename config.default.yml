@@ -15,6 +15,7 @@ share_ports: true
 
 # Ports for new servers, with the address that friends type to join.
 # Each game has its own list, so one port can have a different address per game.
+# Games that need more ports use a row or a list:  7777-7779: "..."  or  7777,7780,27015: "..."
 port_pools:
   minecraft: &ports
     25570: ""

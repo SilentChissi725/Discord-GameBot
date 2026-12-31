@@ -354,7 +354,7 @@ def slot_label(slot: Slot) -> str:
         state = f"shared with {', '.join(slot.servers)}"
     else:
         state = "free"
-    return " · ".join(part for part in (str(slot.port), slot.address, state) if part)[:100]
+    return " · ".join(part for part in (slot.text, slot.address, state) if part)[:100]
 
 
 class Switch(discord.ui.View):
@@ -462,7 +462,7 @@ def add_commands(bot: GameBot) -> None:
             found = await asyncio.to_thread(servers.slots, template)
         except BotError:
             return []
-        choices = [app_commands.Choice(name=slot_label(s), value=str(s.port)) for s in found]
+        choices = [app_commands.Choice(name=slot_label(s), value=s.text[:100]) for s in found]
         return [c for c in choices if typed.lower() in c.name.lower()][:25]
 
     def note(interaction: discord.Interaction, action: str) -> None:

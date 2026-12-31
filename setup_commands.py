@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 import discord
 from discord import app_commands
 
-from servers import BotError
+from servers import BotError, parse_ports, ports_text
 from version import VERSION
 
 if TYPE_CHECKING:
@@ -34,14 +34,23 @@ def parse_lines(text: str) -> dict[str, str]:
     return found
 
 
-def parse_ports(text: str) -> dict[str, str]:
-    ports = parse_lines(text)
-    for port in ports:
-        if not port.isdigit() or not 1024 <= int(port) <= 65535:
-            raise BotError(f"`{port[:100]}` is not a port. Use a number from 1024 to 65535.")
-    if len(ports) > 25:
-        raise BotError("25 ports is the most that Discord can show in a list.")
-    return ports
+def parse_addresses(text: str) -> dict[str, str]:
+    """Lines such as "7777-7779 play1.example.com". Spaces between the ports are fine too."""
+    text = re.sub(r"[ \t]*([,-])[ \t]*(?=\d)", r"\1", text)
+    found: dict[str, str] = {}
+    for written, address in parse_lines(text).items():
+        try:
+            ports = parse_ports(written)
+        except ValueError as exc:
+            raise BotError(f"{exc}.") from exc
+        if min(ports) < 1024:
+            raise BotError(f"`{written[:100]}`: use ports from 1024 up. The lower ones belong to the system.")
+        if ports_text(ports) in found:
+            raise BotError(f"`{written[:100]}` is there twice.")
+        found[ports_text(ports)] = address
+    if len(found) > 25:
+        raise BotError("25 addresses is the most that Discord can show in a list.")
+    return found
 
 
 def parse_limit(text: str, what: str) -> int:
@@ -175,25 +184,25 @@ class Setup(app_commands.Group):
     async def ports(self, interaction: discord.Interaction) -> None:
         bot = self.bot
         cfg = bot.servers.config.get()
-        merged: dict[int, str] = {}
+        merged: dict[str, str] = {}
         for pool in cfg.pools.values():
-            for port, address in pool.items():
-                merged[port] = merged.get(port) or address
+            for ports, address in pool.items():
+                merged[ports_text(ports)] = merged.get(ports_text(ports)) or address
 
         async def save(answer: discord.Interaction, lines, share) -> str:
-            ports = parse_ports(lines.value)
+            ports = parse_addresses(lines.value)
             await asyncio.to_thread(
                 bot.settings.save, ports=ports or None, share_ports=share.values[0] == "yes" if ports else None
             )
             log.info("%s (%s) changed the ports", answer.user, answer.user.id)
             if not ports:
                 return "✅ Cleared. The ports from `config.yml` are used again."
-            return f"✅ Saved. New servers can use {len(ports)} port(s). In your tunnel or router, point them at this machine."
+            return f"✅ Saved. New servers can use {len(ports)} address(es). In your tunnel or router, point them at the same ports on this machine."
 
         fields = [
             text_field(
                 "Ports and addresses, one per line",
-                "For example: 25570 play1.example.com. Leave empty to use config.yml.",
+                "25570 play1.example.com, or 7777-7779 play2.example.com for games that need more.",
                 to_lines(merged),
                 long=True,
             ),
@@ -246,7 +255,7 @@ class Setup(app_commands.Group):
             f"**GameBot {VERSION}**",
             f"Players: {role('player_role')} · Admins: {role('admin_role')}",
             f"Limits: {bot.servers.max_running} running at once, {bot.servers.per_person} per person",
-            f"Ports: {len({p for pool in cfg.pools.values() for p in pool})}, {'shared' if cfg.share_ports else 'one server each'}",
+            f"Addresses for new servers: {len({p for pool in cfg.pools.values() for p in pool})}, {'shared' if cfg.share_ports else 'one server each'}",
             f"Games: {', '.join(t.label for t in games) or 'none'}",
             f"Backups: {every}, {cfg.backup_keep} kept per server",
             f"CurseForge key: {'yes' if os.environ.get('CF_API_KEY') else 'no'} · Free disk space: {free:.0f} GB",
@@ -259,11 +268,20 @@ class Setup(app_commands.Group):
         found = [f"`{file}` has a mistake: {why}" for file, why in cfg.problems.items()]
         if not self.bot.settings.get("player_role"):
             found.append("Nobody can use the bot yet. Run `/setup general`.")
-        ports = {p: a for pool in cfg.pools.values() for p, a in pool.items() if not a}
+        ports = {p for pool in cfg.pools.values() for p, a in pool.items() if not a}
+        short = [
+            f"{t.label} ({len(t.ports)})"
+            for t in servers.templates()
+            if all(len(p) < len(t.ports) for p in cfg.pools[t.port_pool]) and len(t.ports) > 1
+        ]
+        if short:
+            found.append(
+                f"No address has enough ports for {', '.join(short)}. Add one such as `7777-7779` in `/setup ports`."
+            )
         if not cfg.pools or not any(cfg.pools.values()):
             found.append("There are no ports for new servers. Run `/setup ports`.")
         elif ports:
-            found.append(f"No address set for port {', '.join(map(str, sorted(ports)))}. Run `/setup ports`.")
+            found.append(f"No address set for port {', '.join(map(ports_text, sorted(ports)))}. Run `/setup ports`.")
         if not servers.minecraft_eula:
             found.append("Minecraft is not offered until you accept its EULA in `/setup general`.")
         there = {s.name for s in servers.list()}

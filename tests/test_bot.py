@@ -179,16 +179,16 @@ def test_port_suggestions():
     async def go():
         b = make()
         b.servers.slots.return_value = [
-            Slot(1, "one.example", (), None),
-            Slot(2, "", ("a", "b"), None),
-            Slot(3, "x" * 200, ("a",), "a"),
+            Slot((1,), "one.example", (), None),
+            Slot((2, 3), "", ("a", "b"), None),
+            Slot((3,), "x" * 200, ("a",), "a"),
         ]
         suggest = command(b, "create")._params["port"].autocomplete
         i = interaction(kind=discord.InteractionType.autocomplete)
         i.namespace = NS(template="fake")
         found = await suggest(i, "")
-        assert [c.name for c in found[:2]] == ["1 · one.example · free", "2 · shared with a, b"]
-        assert len(found[2].name) == 100 and [c.value for c in found] == ["1", "2", "3"]
+        assert [c.name for c in found[:2]] == ["1 · one.example · free", "2-3 · shared with a, b"]
+        assert len(found[2].name) == 100 and [c.value for c in found] == ["1", "2-3", "3"]
         assert [c.value for c in await suggest(i, "ONE.")] == ["1"]
         i.namespace = NS()
         assert await suggest(i, "") == []
@@ -474,11 +474,16 @@ def test_setup_ports_and_existing():
         b = fresh()
         b.load_commands(GUILD)
         form = await open_form(b, "ports")
-        for bad in ("abc x", "80 x", "25570 a b", "25570 a\n25570 b"):
+        for bad in ("abc x", "80 x", "25570 a b", "25570 a\n25570 b", "7779-7777 a", "7777-7779 a\n7777,7778,7779 b"):
             with pytest.raises(BotError):
                 await form.on_submit(answers(form, bad, ["yes"]))
         await form.on_submit(answers(form, "25570 play1.example.com\n\n 25571", ["yes"]))
         assert b.settings.overlay() == {"ports": {"25570": "play1.example.com", "25571": ""}, "share_ports": True}
+        await form.on_submit(answers(form, "7777 - 7779 a.example\n8000, 8005,27015 b.example", ["yes"]))
+        ports = b.settings.overlay()["ports"]
+        assert ports == {"7777-7779": "a.example", "8000,8005,27015": "b.example"}
+        cfg = parse_config("{}", b.settings.overlay())
+        assert cfg.pools["minecraft"] == {(7777, 7778, 7779): "a.example", (8000, 8005, 27015): "b.example"}
         await form.on_submit(answers(form, "", ["yes"]))
         assert b.settings.overlay() == {}
 

@@ -410,10 +410,10 @@ THREE = CONFIG.replace(
 def test_picking_a_port(world, client):
     world.path.write_text("share_ports: true" + THREE)
     s = world()
-    assert [(x.port, x.address) for x in s.slots("fake")] == [
-        (39570, "one.example"),
-        (39571, "two.example"),
-        (39572, "three.example"),
+    assert [(x.text, x.address) for x in s.slots("fake")] == [
+        ("39570", "one.example"),
+        ("39571", "two.example"),
+        ("39572", "three.example"),
     ]
     assert s.create("fake", "one", ALICE, port="39572").address == "three.example"
     two = s.create("fake", "two", ALICE, port="39572")
@@ -425,14 +425,14 @@ def test_picking_a_port(world, client):
         with pytest.raises(BotError, match="Available: 39570, 39571, 39572"):
             s.create("fake", "four", ALICE, port=bad)
     client.containers.run("busybox:1", name="gbtest-secret", ports={"5/tcp": 39571}, detach=True, tty=True)
-    assert [x.port for x in s.slots("fake")] == [39570, 39572]
+    assert [x.text for x in s.slots("fake")] == ["39570", "39572"]
 
 
 def test_picking_a_taken_port_without_sharing(world):
     world.path.write_text(THREE)
     s = world()
     s.create("fake", "one", ALICE, port="39571")
-    assert [x.port for x in s.slots("fake")] == [39570, 39572]
+    assert [x.text for x in s.slots("fake")] == ["39570", "39572"]
     with pytest.raises(BotError, match="Available: 39570, 39572"):
         s.create("fake", "two", ALICE, port="39571")
 
@@ -621,14 +621,14 @@ def test_games_from_files():
     files = {"my-game.yml": GAME, "minecraft.yml": "memory: 9g\nenv: {MEMORY: 8G}", "vintage-story.yaml": "enabled: false"}
     cfg = parse_config(POOLS, None, files)
     assert cfg.problems == {} and "vintage-story" not in cfg.templates
-    assert cfg.pools[cfg.templates["my-game"].port_pool] == {1: "a", 2: "b"}  # every port
+    assert cfg.pools[cfg.templates["my-game"].port_pool] == {(1,): "a", (2,): "b"}  # every port
     m = cfg.templates["minecraft"]
     assert (m.memory, m.env["MEMORY"], m.port_pool, len(m.options)) == ("9g", "8G", "minecraft", 5)
     cfg = parse_config(POOLS, {"ports": {"7": "z"}}, files)
-    assert cfg.pools[cfg.templates["my-game"].port_pool] == {7: "z"}
+    assert cfg.pools[cfg.templates["my-game"].port_pool] == {(7,): "z"}
     # A pool with the name of the game is used by itself.
     cfg = parse_config("port_pools: {my-game: {5: e}, minecraft: {1: a}}", None, files)
-    assert cfg.pools[cfg.templates["my-game"].port_pool] == {5: "e"}
+    assert cfg.pools[cfg.templates["my-game"].port_pool] == {(5,): "e"}
     # config.yml still has the last word, as before there were files.
     cfg = parse_config(POOLS + "templates: {minecraft: {memory: 10g}, my-game: false}", None, files)
     assert cfg.templates["minecraft"].memory == "10g" and cfg.templates["minecraft"].env["MEMORY"] == "8G"
@@ -643,7 +643,9 @@ def test_games_from_files():
         ("g.yml", "just text", "not a list of settings"),
         ("g.yml", GAME + "prot: 1", "'prot' is not a setting"),
         ("g.yml", GAME.replace("image: x\n", ""), "image is missing"),
-        ("g.yml", GAME.replace("port: 1", "port: [1, 2]"), "several ports"),
+        ("g.yml", GAME.replace("port: 1", "port: 0"), "not ports"),
+        ("g.yml", GAME.replace("port: 1", "port: 1/icmp"), "only be tcp and udp"),
+        ("g.yml", GAME.replace("port: 1", "ports: 1-900"), "very long row"),
         ("g.yml", GAME + "port_pool: nope", "no port_pool 'nope'"),
         ("g.yml", GAME + "options: {A: {defualt: 1}}", "option A: 'defualt'"),
         ("my game.yml", GAME, "file name"),
@@ -686,6 +688,154 @@ def test_example_file_is_a_working_game():
     cfg = parse_config(POOLS, None, {"example.yml": commented})
     t = cfg.templates["example"]
     assert cfg.problems == {} and t.ready_log and t.mods and t.backup_skip and t.backup_before and t.port_pool == "minecraft"
+
+
+# ---------------------------------------------------------------- several ports
+
+
+def test_writing_ports():
+    assert mod.parse_ports(25570) == (25570,)
+    assert mod.parse_ports("7777 - 7779") == (7777, 7778, 7779)
+    assert mod.parse_ports("7777-7778, 27015") == (7777, 7778, 27015)
+    for text in ("25570", "7777-7779", "7777-7778,27015", "7780,7777"):
+        assert mod.ports_text(mod.parse_ports(text)) == text
+    for bad in ("", "x", "7779-7777", "70000", "7777,7777", "7777-7779,7778", "1-5000", "-5", "7777--7779"):
+        with pytest.raises(ValueError):
+            mod.parse_ports(bad)
+
+
+@pytest.mark.parametrize(
+    "written,ports",
+    [
+        ("port: 5", ((5, ("tcp",)),)),
+        ("port: 5\nprotocols: [tcp, udp]", ((5, ("tcp", "udp")),)),
+        ("ports: 5-7\nprotocols: [udp]", ((5, ("udp",)), (6, ("udp",)), (7, ("udp",)))),
+        ("ports: [5/udp, 9/tcp, 5/tcp]", ((5, ("udp", "tcp")), (9, ("tcp",)))),
+        ("ports: 5, 9", ((5, ("tcp",)), (9, ("tcp",)))),
+    ],
+)
+def test_ports_of_a_game(written, ports):
+    cfg = parse_config(POOLS, None, {"g.yml": GAME.replace("port: 1", written)})
+    assert cfg.problems == {} and cfg.templates["g"].ports == ports
+
+
+ROWS = """
+share_ports: true
+port_pools:
+  all:
+    39590: single.example
+    39591-39593: row.example
+    39595,39597,39599: list.example
+templates:
+  three: {label: Three, image: "busybox:1", data: /data, ports: [2456-2457/udp, 27015/tcp], port_pool: all, memory: 64m}
+  one: {label: One, image: "busybox:1", data: /data, port: 1000, port_pool: all, memory: 64m}
+  four: {label: Four, image: "busybox:1", data: /data, ports: 1-4, port_pool: all, memory: 64m}
+"""
+
+
+def published(client, name):
+    ports = client.containers.get(name).attrs["NetworkSettings"]["Ports"]
+    return {k: v[0]["HostPort"] for k, v in ports.items() if v}
+
+
+def test_rows_and_lists_of_ports(world, client):
+    world.path.write_text(ROWS)
+    s = world()
+    assert [x.text for x in s.slots("three")] == ["39591-39593", "39595,39597,39599"]
+    row = s.create("three", "row", ALICE)
+    assert row.address == "row.example"
+    assert published(client, "GameBot-row") == {"2456/udp": "39591", "2457/udp": "39592", "27015/tcp": "39593"}
+    listed = s.create("three", "listed", ALICE, port="39595,39597,39599")
+    assert listed.address == "list.example"
+    assert published(client, "GameBot-listed") == {"2456/udp": "39595", "2457/udp": "39597", "27015/tcp": "39599"}
+    # A small game takes the short address, but may be put on a row. It shares that with the big one.
+    assert s.create("one", "small", ALICE).address == "single.example"
+    guest = s.create("one", "guest", ALICE, port="39591")
+    assert not guest.running and guest.address == "row.example" and s.port_holder(guest).name == "row"
+    with pytest.raises(BotError, match="Four needs 4 ports, and no address has that many"):
+        s.create("four", "big", ALICE)
+    # The ports survive a change of settings or of the game file.
+    world.path.write_text(ROWS.replace("templates:\n", "templates:\n").replace("27015/tcp]", "27016/tcp]"))
+    s._rebuild(s.find("guest"), s.config.get().templates["one"], {})
+    assert s.find("guest").ports == {39591}
+    s.stop("row")
+    s._rebuild(s.find("row"), s.config.get().templates["three"], {})
+    s.start("row")
+    assert published(client, "GameBot-row") == {"2456/udp": "39591", "2457/udp": "39592", "27016/tcp": "39593"}
+
+
+def test_rows_without_sharing_do_not_overlap(world):
+    world.path.write_text(ROWS.replace("share_ports: true", "").replace("    39590: single.example\n", "    39592: single.example\n"))
+    s = world()
+    s.create("one", "small", ALICE)  # takes 39592, in the middle of the row
+    assert [x.text for x in s.slots("three")] == ["39595,39597,39599"]
+    assert [x.text for x in s.slots("one")] == ["39591", "39595"]
+
+
+def test_server_from_before_rows_can_grow(world, client):
+    world.path.write_text(ROWS)
+    s = world()
+    s.create("one", "old", ALICE, port="39591")
+    s.stop("old")
+    assert s._ports_again(client.containers.get("GameBot-old"), s.config.get().templates["three"]) == (39591, 39592, 39593)
+    with pytest.raises(BotError, match="needs 4 ports now"):
+        s._ports_again(client.containers.get("GameBot-old"), s.config.get().templates["four"])
+
+
+# ---------------------------------------------------------------- Unraid's own templates
+
+APP = """<?xml version="1.0"?>
+<Container version="2">
+  <Name>Some Game</Name><Repository>someone/game</Repository><Privileged>false</Privileged>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI><ExtraParams>--restart=unless-stopped --memory=4G</ExtraParams><PostArgs/>
+  <Config Name="Query" Target="27015" Default="" Mode="udp" Type="Port">27015</Config>
+  <Config Name="Game" Target="7777-7778" Default="" Mode="udp" Type="Port">7777-7778</Config>
+  <Config Name="Game" Target="7777" Default="" Mode="tcp" Type="Port">7777</Config>
+  <Config Name="Page" Target="8080" Default="" Mode="tcp" Type="Port">8080</Config>
+  <Config Name="RCON" Target="25575" Default="" Mode="tcp" Type="Port">25575</Config>
+  <Config Name="Docker" Target="/var/run/docker.sock" Default="" Mode="rw" Type="Path">/var/run/docker.sock</Config>
+  <Config Name="Files" Target="/srv/files" Default="" Mode="rw" Type="Path">/mnt/user/appdata/game</Config>
+  <Config Name="Steam" Target="/srv/steam/" Default="" Mode="rw" Type="Path">/mnt/user/appdata/steam</Config>
+  <Config Name="Server Name" Target="SRV_NAME" Default="" Description="Shown in the list. (More text)" Type="Variable">Hi</Config>
+  <Config Name="Server Password" Target="PWD" Default="" Description="" Type="Variable" Mask="true">pw</Config>
+  <Config Name="Admin Password" Target="SRV_ADMIN_PASSWORD" Default="" Description="" Type="Variable">adminDocker</Config>
+  <Config Name="Mode" Target="MODE" Default="easy|hard" Description="" Type="Variable"/>
+</Container>"""
+
+
+def test_unraid_template_becomes_a_game():
+    cfg = parse_config(POOLS, None, {"my-Some Game.xml": APP})
+    assert cfg.problems == {}
+    t = cfg.templates["Some-Game"]
+    assert (t.label, t.image, t.memory) == ("Some Game", "someone/game", "4g")
+    assert t.ports == ((7777, ("udp", "tcp")), (7778, ("udp",)), (27015, ("udp",)))  # no admin pages
+    assert t.data == {"/srv/files": "files", "/srv/steam": "steam"}  # and never the Docker socket
+    assert t.env == {"SRV_NAME": "Hi", "PWD": "pw", "SRV_ADMIN_PASSWORD": "adminDocker", "MODE": "easy"}
+    assert [(o.key, o.default, o.hint) for o in t.options] == [("SRV_NAME", "Hi", "Shown in the list."), ("PWD", "pw", "")]
+
+
+def test_a_file_can_change_an_unraid_template():
+    files = {"Some-Game.yml": "memory: 9g\nport: 5\nenv: {MODE: hard}", "my-Some-Game.xml": APP}
+    cfg = parse_config(POOLS, None, files)
+    t = cfg.templates["Some-Game"]
+    assert cfg.problems == {} and (t.memory, t.env["MODE"], t.env["SRV_NAME"]) == ("9g", "hard", "Hi")
+    assert t.ports == ((5, ("tcp",)),)
+
+
+@pytest.mark.parametrize(
+    "change,why",
+    [
+        (("<Privileged>false", "<Privileged>true"), "full access"),
+        (("<PostArgs/>", "<PostArgs>--x</PostArgs>"), "Post Arguments"),
+        (("</Container>", ""), "not a readable"),
+        (("someone/game", ""), "not an Unraid app template"),
+        (('Type="Port"', 'Type="Label"'), "no ports"),
+        (('Type="Path"', 'Type="Label"'), "no folders"),
+    ],
+)
+def test_unraid_templates_that_cannot_work(change, why):
+    cfg = parse_config(POOLS, None, {"app.xml": APP.replace(*change)})
+    assert why in cfg.problems["app.xml"] and "app" not in cfg.templates and "minecraft" in cfg.templates
 
 
 def test_config_from_the_first_version_still_works():
@@ -737,7 +887,7 @@ def test_shipped_config_is_valid():
         "minecraft-modrinth",
         "vintage-story",
     }
-    assert cfg.pools["minecraft"] == cfg.pools["vintagestory"] == {25570: "", 25571: "", 25572: ""}
+    assert cfg.pools["minecraft"] == cfg.pools["vintagestory"] == {(25570,): "", (25571,): "", (25572,): ""}
     assert cfg.share_ports is True and cfg.mod_uploads == "admins"
     assert (cfg.backup_hours, cfg.backup_keep) == (24, 3)
     for t in cfg.templates.values():
@@ -753,16 +903,16 @@ def test_setup_wins_over_the_config_file(world, tmp_path):
     world.path.write_text(CONFIG)
     settings = Settings(tmp_path / "settings.json", {"player_role": 5, "max_running": 3})
     config = ConfigFile(world.path, settings.overlay)
-    assert config.get().pools["small"] == {39570: "a.example:1", 39571: ""}
+    assert config.get().pools["small"] == {(39570,): "a.example:1", (39571,): ""}
     settings.save(ports={"40001": "x.example"}, share_ports=True, existing={"my-box": "y"}, player_role=7)
     cfg = config.get()
-    assert cfg.pools["small"] == cfg.pools["minecraft"] == {40001: "x.example"}
+    assert cfg.pools["small"] == cfg.pools["minecraft"] == {(40001,): "x.example"}
     assert cfg.share_ports and cfg.existing == {"my-box": "y"} and "vintage-story" in cfg.templates
     again = Settings(tmp_path / "settings.json", {"player_role": 5, "max_running": 3})
     assert (again.get("player_role"), again.get("max_running")) == (7, 3)
     assert (tmp_path / "settings.json").stat().st_mode & 0o777 == 0o600
     settings.save(ports=None, share_ports=None, existing=None)  # cleared: the file counts again
-    assert config.get().pools["small"] == {39570: "a.example:1", 39571: ""}
+    assert config.get().pools["small"] == {(39570,): "a.example:1", (39571,): ""}
     assert not config.get().share_ports and list(config.get().existing) == ["gbtest-allowed"]
 
 

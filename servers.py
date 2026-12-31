@@ -27,6 +27,8 @@ import docker
 import yaml
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
+import unraid_templates
+
 log = logging.getLogger("gamebot")
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,23}")
@@ -41,9 +43,10 @@ fill it in.
 To change a built-in game: make a file with the same name in the folder above, holding only
 what should be different, for example "memory: 9g". The rest stays up to date by itself.
 """
+MOST_PORTS = 50
 ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
-    *("label", "image", "data", "port", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
+    *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
 }
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links"}
@@ -144,8 +147,7 @@ class Template:
     label: str
     image: str
     data: dict[str, str]  # folder in the container -> subfolder of the server's folder
-    port: int
-    protocols: tuple[str, ...]
+    ports: tuple[tuple[int, tuple[str, ...]], ...]  # inside the container: (port, protocols)
     port_pool: str
     memory: str
     cpus: float
@@ -174,7 +176,7 @@ class Template:
 @dataclass(frozen=True)
 class Config:
     templates: dict[str, Template]
-    pools: dict[str, dict[int, str]]
+    pools: dict[str, dict[Ports, str]]  # each entry is one address with one or more ports
     existing: dict[str, str]  # container name -> address
     share_ports: bool
     mod_uploads: str  # admins, owners or nobody
@@ -192,10 +194,63 @@ def _text(value) -> str:
 def _merge(base: dict, changes: dict) -> dict:
     """config.yml only has to name what differs from a built-in game."""
     merged = {**base, **changes}
+    if "ports" in changes:
+        merged.pop("port", None)
+    elif "port" in changes:
+        merged.pop("ports", None)
     for part in ("env", "options"):
         both = {**(base.get(part) or {}), **(changes.get(part) or {})}
         merged[part] = {k: v for k, v in both.items() if v is not None}
     return merged
+
+
+Ports = tuple[int, ...]
+
+
+def parse_ports(text) -> Ports:
+    """25570, or a row such as 7777-7779, or a list such as 7777,7780,27015."""
+    ports = []
+    for part in re.split(r"[,\s]+", re.sub(r"\s*-\s*", "-", str(text).strip())):
+        found = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", part)
+        first, last = (int(found[1]), int(found[2] or found[1])) if found else (0, 0)
+        if not 1 <= first <= last <= 65535:
+            raise ValueError(f"'{str(text)[:60]}' are not ports. Write 25570, 7777-7779 or 7777,7780,27015")
+        if last - first >= MOST_PORTS:
+            raise ValueError(f"{part} is a very long row. {MOST_PORTS} ports is the most")
+        ports += range(first, last + 1)
+    if len(set(ports)) != len(ports) or len(ports) > MOST_PORTS:
+        raise ValueError(f"'{str(text)[:60]}' has a port twice, or more than {MOST_PORTS} ports")
+    return tuple(ports)
+
+
+def ports_text(ports: Ports) -> str:
+    """The short way to write them: (7777, 7778, 27015) is 7777-7778,27015."""
+    rows: list[list[int]] = []
+    for port in ports:
+        if rows and port == rows[-1][-1] + 1:
+            rows[-1].append(port)
+        else:
+            rows.append([port])
+    return ",".join(str(r[0]) if len(r) == 1 else f"{r[0]}-{r[-1]}" for r in rows)
+
+
+def _parse_game_ports(t: dict) -> tuple[tuple[int, tuple[str, ...]], ...]:
+    """`port: 7777`, `ports: 7777-7779` or `ports: [7777/udp, 27015/tcp]`."""
+    given = t["ports"] if "ports" in t else t["port"]
+    usual = t.get("protocols") or ["tcp"]
+    items = given if isinstance(given, list) else str(given).split(",")
+    found: dict[int, list[str]] = {}
+    for item in items:
+        numbers, _, protocol = str(item).strip().partition("/")
+        for port in parse_ports(numbers):
+            for proto in [protocol.lower()] if protocol else usual:
+                if proto not in ("tcp", "udp"):
+                    raise ValueError("protocols can only be tcp and udp")
+                if proto not in found.setdefault(port, []):
+                    found[port].append(proto)
+    if not found or len(found) > MOST_PORTS:
+        raise ValueError(f"a game needs 1 to {MOST_PORTS} ports")
+    return tuple((port, tuple(protocols)) for port, protocols in found.items())
 
 
 def _check_keys(where: str, given: dict, known: set[str]) -> None:
@@ -240,7 +295,11 @@ def _parse_template(key: str, t: dict) -> Template:
     if len(options) > 5:
         raise ValueError("Discord forms hold 5 options at most")
     data = t["data"]
-    if isinstance(data, list):  # several folders: each gets a subfolder with its own name
+    if isinstance(data, dict):
+        folders = {str(d): str(name) for d, name in data.items()}
+        if any(not re.fullmatch(r"\w[\w.-]*", name) for name in folders.values()):
+            raise ValueError("data folders need a plain name, without slashes")
+    elif isinstance(data, list):  # several folders: each gets a subfolder with its own name
         folders = {str(d): str(d).rstrip("/").rpartition("/")[2] for d in data}
     else:
         folders = {str(data): ""}
@@ -248,11 +307,7 @@ def _parse_template(key: str, t: dict) -> Template:
         raise ValueError("data must be a folder inside the container")
     if len(set(folders.values())) != len(folders):
         raise ValueError("the data folders need different names")
-    if not str(t["port"]).isdigit():
-        raise ValueError("port has to be one number. Games that need several ports are not supported yet")
-    protocols = tuple(t.get("protocols") or ["tcp"])
-    if not set(protocols) <= {"tcp", "udp"}:
-        raise ValueError("protocols can only be tcp and udp")
+    ports = _parse_game_ports(t)
     docker.utils.parse_bytes(str(t["memory"]))
     mods = None
     if t.get("mods"):
@@ -278,8 +333,7 @@ def _parse_template(key: str, t: dict) -> Template:
         label=str(t.get("label", key)),
         image=str(t["image"]),
         data=folders,
-        port=int(t["port"]),
-        protocols=protocols,
+        ports=ports,
         port_pool=str(t.get("port_pool") or ""),
         memory=str(t["memory"]),
         cpus=float(t.get("cpus", 2)),
@@ -317,7 +371,7 @@ def read_games(folder: Path) -> dict[str, str]:
     """One game per file, named after the file. Those starting with _ or . are left out."""
     if not folder.is_dir():
         return {}
-    files = (f for f in folder.iterdir() if f.suffix in (".yml", ".yaml") and f.name[0] not in "_." and f.is_file())
+    files = (f for f in folder.iterdir() if f.suffix in (".yml", ".yaml", ".xml") and f.name[0] not in "_." and f.is_file())
     return {f.name: f.read_text("utf-8", "replace") for f in sorted(files)}
 
 
@@ -336,7 +390,7 @@ def parse_config(
     try:
         raw = yaml.safe_load(text) or {}
         pools = {
-            str(name): {int(port): _text(addr) for port, addr in (ports or {}).items()}
+            str(name): {parse_ports(port): _text(addr) for port, addr in (ports or {}).items()}
             for name, ports in (raw.get("port_pools") or {}).items()
         }
         existing = {
@@ -356,7 +410,7 @@ def parse_config(
             raise ValueError("backups: every_hours must be 0 or more, and keep 1 or more")
 
         if "ports" in chosen:  # the same ports for every game
-            all_ports = {int(p): a for p, a in chosen["ports"].items()}
+            all_ports = {parse_ports(p): a for p, a in chosen["ports"].items()}
             pools = dict.fromkeys(pools, all_ports)
         else:
             all_ports = {}
@@ -381,18 +435,24 @@ def parse_config(
         layers = dict(built_in)
         broken: dict[str, str] = {}
         from_file: dict[str, str] = {}
-        for name, content in (files or {}).items():
+        from_unraid: dict[str, str] = {}
+        # Unraid's templates first, so that a .yml file with the same name can change them.
+        for name, content in sorted((files or {}).items(), key=lambda f: not f[0].endswith(".xml")):
+            is_unraid = name.endswith(".xml")
             key = name.rpartition(".")[0]
+            if is_unraid:
+                key = unraid_templates.file_key(key)
+            elsewhere = from_unraid if is_unraid else from_file
             try:
                 if not re.fullmatch(r"[A-Za-z0-9][\w-]{0,60}", key):
                     raise ValueError("use only letters, numbers, - and _ in the file name")
-                if key in from_file:
-                    raise ValueError(f"{from_file[key]} has the same name")
-                t = yaml.safe_load(content) or {}
+                if key in elsewhere:
+                    raise ValueError(f"{elsewhere[key]} has the same name")
+                t = unraid_templates.convert(content) if is_unraid else yaml.safe_load(content) or {}
                 if not isinstance(t, dict):
                     raise ValueError("this is not a list of settings")
-                layers[key] = _layer(built_in.get(key, {}), t)
-                from_file[key] = name
+                layers[key] = _layer(layers.get(key, {}), t)
+                elsewhere[key] = name
             except MISTAKES as exc:
                 problems[name] = _why(exc)
                 broken[key] = name
@@ -402,19 +462,20 @@ def parse_config(
         for key in dict.fromkeys([*layers, *broken, *own]):
             if own.get(key) is False:
                 continue
-            if key in broken:
+            if key in broken and (key in previous or key not in layers):
                 if key in previous:
                     templates[key] = previous[key]
                 continue
+            file = from_file.get(key) or from_unraid.get(key)
             t = _layer(layers.get(key, {}), own.get(key) or {})
             try:
                 template = finish(key, t)
             except MISTAKES as exc:
-                if isinstance(exc, NoSuchPool) and key not in from_file and key not in own:
+                if isinstance(exc, NoSuchPool) and file is None and key not in own:
                     continue  # a built-in game without a port list is simply not offered
-                if key not in from_file or key in own:
+                if file is None or key in own:
                     raise ValueError(f"template {key}: {_why(exc)}") from exc
-                problems[from_file[key]] = _why(exc)
+                problems[file] = _why(exc)
                 template = previous.get(key)
             if template:
                 templates[key] = template
@@ -495,12 +556,17 @@ class Server:
 
 @dataclass(frozen=True)
 class Slot:
-    """One port that a template may use."""
+    """One address that a template may use."""
 
-    port: int
+    ports: Ports  # only as many as the game needs
     address: str
     servers: tuple[str, ...]  # who already lives on it
     running: str | None
+    size: int = 1  # how many ports the address has
+
+    @property
+    def text(self) -> str:
+        return ports_text(self.ports)
 
 
 def _bindings(ports: dict | None) -> list[tuple[int, str]]:
@@ -606,10 +672,12 @@ class Servers:
     @staticmethod
     def _address(cfg: Config, container) -> str:
         """Pools can hold the same port with a different address, so use the template's own pool."""
-        port = int(container.labels.get(f"{LABEL}port", 0))
+        first = int(container.labels.get(f"{LABEL}port", 0))
         template = cfg.templates.get(container.labels.get(f"{LABEL}template"))
         pools = [cfg.pools[template.port_pool]] if template else cfg.pools.values()
-        return next((pool[port] for pool in pools if port in pool), "")
+        mine = host_ports(container)
+        fitting = [(ports, a) for pool in pools for ports, a in pool.items() if ports[0] == first]
+        return next((a for ports, a in fitting if mine <= set(ports)), fitting[0][1] if fitting else "")
 
     def _status(self, container) -> str:
         state = container.attrs["State"]
@@ -797,16 +865,15 @@ class Servers:
         for c in self.client.containers.list(all=True, ignore_removed=True):
             if c.id not in shareable:
                 blocked |= host_ports(c)
-        return [
-            Slot(
-                port,
-                address,
-                tuple(s.name for s in servers if port in s.ports),
-                next((s.name for s in servers if s.running and port in s.ports), None),
-            )
-            for port, address in cfg.pools[template.port_pool].items()
-            if port not in blocked
-        ]
+        found = []
+        for everything, address in cfg.pools[template.port_pool].items():
+            ports = everything[: len(template.ports)]
+            if len(ports) < len(template.ports) or blocked & set(ports):
+                continue
+            there = [s for s in servers if s.ports & set(ports)]
+            running = next((s.name for s in there if s.running), None)
+            found.append(Slot(ports, address, tuple(s.name for s in there), running, len(everything)))
+        return found
 
     def template(self, key: str) -> Template:
         template = next((t for t in self.templates() if t.key == key), None)
@@ -834,7 +901,7 @@ class Servers:
         self._pull(template.image_for(values))
         with self._lock:
             slot = self._check_can_create(template, name, owner_id, port)
-            return self._create(template, name, owner_id, slot.port, values, start=not slot.running)
+            return self._create(template, name, owner_id, slot.ports, values, start=not slot.running)
 
     def _check_can_create(self, template: Template, name: str, owner_id: int, port: str | None) -> Slot:
         servers = self.list()
@@ -846,16 +913,23 @@ class Servers:
                 f"You already have {len(owned)} servers, which is the limit: {', '.join(owned)}"
             )
         slots = self.slots(template.key)
+        needs = len(template.ports)
+        if not slots and all(len(ports) < needs for ports in self.config.get().pools[template.port_pool]):
+            raise BotError(
+                f"{template.label} needs {needs} ports, and no address has that many. "
+                "The admin can add one with `/setup ports`."
+            )
         if not slots:
             hint = "Ask the admin." if self.config.get().share_ports else "Someone has to `/delete` one first."
             raise BotError(f"All {template.label} slots are in use. {hint}")
         if port:
-            slot = next((s for s in slots if str(s.port) == port.strip()), None)
+            slot = next((s for s in slots if port.strip() in (s.text, str(s.ports[0]))), None)
             if slot is None:
-                options = ", ".join(str(s.port) for s in slots)
+                options = ", ".join(s.text for s in slots)
                 raise BotError(f"{template.label} cannot use that port now. Available: {options}")
         else:
-            slot = min(slots, key=lambda s: len(s.servers))
+            # Leave the long rows for the games that need them.
+            slot = min(slots, key=lambda s: (len(s.servers), s.size))
         if not slot.running:
             self._check_running_limit()
         return slot
@@ -875,14 +949,14 @@ class Servers:
                 raise BotError("The game image could not be downloaded. Try again later.") from exc
 
     def _create(
-        self, t: Template, name: str, owner_id: int, port: int, values: dict[str, str], start: bool
+        self, t: Template, name: str, owner_id: int, ports: Ports, values: dict[str, str], start: bool
     ) -> Server:
         path = self.folder / name
         path.mkdir()
         container = None
         try:
             os.chown(path, UNRAID_UID, UNRAID_GID)
-            container = self._new_container(t, name, owner_id, port, values)
+            container = self._new_container(t, name, owner_id, ports, values)
             if start:
                 self._start(container.id)
         except Exception as exc:
@@ -899,7 +973,7 @@ class Servers:
             raise
         return self.find(name)
 
-    def _new_container(self, t: Template, name: str, owner_id: int, port: int, values: dict[str, str]):
+    def _new_container(self, t: Template, name: str, owner_id: int, ports: Ports, values: dict[str, str]):
         env = {"TZ": self.timezone, **t.env}
         env |= {name: os.environ[name] for name in t.secrets if os.environ.get(name)}
         for option in t.options:
@@ -917,7 +991,7 @@ class Servers:
             t.image_for(values),
             name=PREFIX + name,
             environment=env,
-            ports={f"{t.port}/{proto}": port for proto in t.protocols},
+            ports={f"{inside}/{p}": port for (inside, protos), port in zip(t.ports, ports, strict=True) for p in protos},
             volumes=volumes,
             mem_limit=t.memory,
             memswap_limit=t.memory,
@@ -933,7 +1007,8 @@ class Servers:
                 f"{LABEL}name": name,
                 f"{LABEL}owner": str(owner_id),
                 f"{LABEL}template": t.key,
-                f"{LABEL}port": str(port),
+                f"{LABEL}port": str(ports[0]),
+                f"{LABEL}ports": ports_text(ports),
                 f"{LABEL}options": json.dumps(values),
             },
         )
@@ -977,13 +1052,24 @@ class Servers:
                 self._start_or_rebuild(self.find(server.name))
             return self.find(server.name)
 
+    def _ports_again(self, old, template: Template) -> Ports:
+        """The same ports as before, also if the game file asks for more of them now."""
+        had = parse_ports(old.labels.get(f"{LABEL}ports") or old.labels[f"{LABEL}port"])
+        needs = len(template.ports)
+        if len(had) >= needs:
+            return had[:needs]
+        for ports in self.config.get().pools[template.port_pool]:
+            if ports[0] == had[0] and len(ports) >= needs:
+                return ports[:needs]
+        raise BotError(f"{template.label} needs {needs} ports now, and this server's address has fewer. Ask the admin.")
+
     def _rebuild(self, server: Server, template: Template, values: dict[str, str]) -> None:
         """Swaps a stopped container for a new one. If that fails, the old one is put back."""
         old = self.client.containers.get(server.container_id)
-        port = int(old.labels[f"{LABEL}port"])
+        ports = self._ports_again(old, template)
         old.rename(f"{PREFIX}{server.name}-old")
         try:
-            self._new_container(template, server.name, server.owner_id, port, values)
+            self._new_container(template, server.name, server.owner_id, ports, values)
         except Exception as exc:
             old.rename(PREFIX + server.name)
             log.error("Could not rebuild %s: %s", server.name, exc)
