@@ -7,7 +7,7 @@ jobs:
     steps:
       - run: |
           mkdir -p /tmp/w && chmod 777 /tmp/w
-          docker run --rm --entrypoint bash -v /tmp/w:/w escaping/core-keeper-dedicated -c 'id; ls -la /home/steam /home/steam/steamcmd | head -40; HOME=/tmp /home/steam/steamcmd/steamcmd.sh +force_install_dir /w +login anonymous +workshop_download_item 1621690 3673539594 +workshop_download_item 1621690 3673534326 +workshop_download_item 366090 1929738051 +quit' 2>&1 | tail -60
-          find /tmp/w/steamapps/workshop -maxdepth 6 | head -60
-          sudo find /tmp/w -name ModManifest.json -exec sh -c 'echo "== $1"; head -c 1500 "$1"' _ {} \;
-          for i in 3673534326 3817025055 3171167894; do echo "=== page $i"; curl -s -A 'Mozilla/5.0 (X11; Linux x86_64) GameBot' "https://steamcommunity.com/sharedfiles/filedetails/?id=$i" > p.html; wc -c p.html; grep -n -i -A14 'requiredItems' p.html | head -50; done
+          docker run --rm --entrypoint bash -v /tmp/w:/w cm2network/steamcmd:root -c '/home/steam/steamcmd/steamcmd.sh +force_install_dir /w/colony +login anonymous +app_update 748090 +force_install_dir /w/dw +app_update 4019830 +quit' 2>&1 | tail -8
+          cd /tmp/w; echo "== colony mods"; sudo find colony/gamedata/mods -maxdepth 4 | head -60
+          for f in $(sudo find colony/gamedata -iname 'modInfo.json' | tr ' ' '?' | head -4); do echo "== $f"; sudo head -c 900 "$f"; echo; done
+          echo "== dw"; sudo find dw/RSDragonwilds/Content -maxdepth 3 | head -50; sudo ls -la dw/RSDragonwilds/Content/Paks | head -40
