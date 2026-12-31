@@ -55,6 +55,7 @@ TEMPLATE_KEYS = {
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
+RESTART = {"Name": "unless-stopped"}
 LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWZabcdefghijkmnpqrstuvwz23456789"  # hard to misread
@@ -838,7 +839,10 @@ class Servers:
     def shut_down(self, server: Server) -> None:
         container = self.client.containers.get(server.container_id)
         template = self.config.get().templates.get(server.template)
-        for command in template.before_stop if template else ():
+        commands = template.before_stop if template else ()
+        if commands:  # the game may end by itself now, which must not look like a crash
+            container.update(restart_policy={"Name": "no"})
+        for command in commands:
             try:
                 code, output = container.exec_run(command)
                 if code:  # usually because the game is still loading
@@ -864,6 +868,8 @@ class Servers:
                 log.error("%s cannot start: %s is using its port", container.name, other.name)
                 raise PortTaken()
         try:
+            if container.labels.get(f"{LABEL}managed") == "true":
+                container.update(restart_policy=RESTART)  # shut_down can have turned it off
             container.start()
             container.reload()
             # After a failed start, some Docker versions start the container without its ports,
@@ -1062,7 +1068,7 @@ class Servers:
             pids_limit=2048,
             cap_drop=["NET_RAW"],
             security_opt=["no-new-privileges:true"] if t.no_new_privileges else [],
-            restart_policy={"Name": "unless-stopped"},
+            restart_policy=RESTART,
             tty=True,
             stdin_open=True,
             labels={

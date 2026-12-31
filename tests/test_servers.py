@@ -1033,6 +1033,22 @@ def test_games_are_told_to_save_before_every_stop(world, store):
     assert saved.read_text() == "saved\n" * 4 and not s.find("one").running
 
 
+def test_a_game_that_ends_by_itself_is_not_started_again(world, client):
+    world.path.write_text(FILES.replace("before_stop: [", 'before_stop: ["busybox kill -9 -1", "busybox kill -TERM 1", '))
+    s = world()
+    s.create("configured", "one", ALICE)
+
+    def policy():
+        return client.containers.get("GameBot-one").attrs["HostConfig"]["RestartPolicy"]["Name"]
+
+    assert policy() == "unless-stopped"
+    s.stop("one")
+    time.sleep(2)
+    assert not s.find("one").running and policy() == "no"
+    s.start("one")
+    assert s.find("one").running and policy() == "unless-stopped"
+
+
 def test_a_line_that_the_game_left_out_comes_back_in_its_place():
     text = "[A]\nName={{NAME}}\nPassword={{P}}\n[B]\nX={{X}}\n"
     now = "[Z]\nq=1\n[A]\nName=one\n[B]\nX=1\n"
