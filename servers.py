@@ -745,6 +745,12 @@ class Servers:
             self._log_read[run] = now
         return ready
 
+    def docker_problem(self) -> str | None:
+        """Docker 29.4.2 by mistake cut off 32-bit programs, and Steam's downloader is one."""
+        if self.client.version()["Version"].startswith("29.4.2"):
+            return "Docker 29.4.2 has a fault that keeps Steam games from downloading. Update Unraid, or Docker."
+        return None
+
     def find(self, name: str) -> Server:
         """The only way from a typed name to a container."""
         wanted = name.strip().lower()

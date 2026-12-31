@@ -281,6 +281,8 @@ class Setup(app_commands.Group):
             found.append(f"No address set for port {', '.join(map(ports_text, sorted(ports)))}. Run `/setup ports`.")
         if not servers.minecraft_eula:
             found.append("Minecraft is not offered until you accept its EULA in `/setup general`.")
+        if trouble := servers.docker_problem():
+            found.append(trouble)
         there = {s.name for s in servers.list()}
         found += [f"There is no container called `{name[:100]}`." for name in cfg.existing if name not in there]
         if shutil.disk_usage(servers.folder).free < 10 * 1024**3:
