@@ -62,4 +62,4 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
-          sudo OLD_MOD="$OLD_MOD" ADDRESS="$ADDRESS" GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"
+          sudo OLD_MOD="$OLD_MOD" ADDRESS="$ADDRESS" PUBLIC="$PUBLIC" GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"
