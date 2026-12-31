@@ -3,6 +3,7 @@ name: Build image
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "unraid/**"] # these do not end up in the image
   schedule:
     - cron: "17 4 3 * *" # monthly, to pick up security updates
   workflow_dispatch:

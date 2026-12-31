@@ -1,3 +1,5 @@
+<img src="unraid/icon.png" alt="" width="96">
+
 # Discord GameBot
 
 A Discord bot that lets friends create, start and stop game servers on your Unraid machine. One container, no open ports, no web page.
@@ -34,10 +36,10 @@ A Discord bot that lets friends create, start and stop game servers on your Unra
 1. Open the Unraid terminal and paste:
 
    ```
-   wget -O /boot/config/plugins/dockerMan/templates-user/my-gamebot.xml https://raw.githubusercontent.com/SilentChissi725/Discord-GameBot/main/unraid/gamebot.xml
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-GameBot-Manager.xml https://raw.githubusercontent.com/SilentChissi725/Discord-GameBot/main/unraid/gamebot.xml
    ```
 
-2. Go to **Docker > Add Container** and pick **gamebot** under **Template**.
+2. Go to **Docker > Add Container** and pick **GameBot-Manager** under **Template**.
 3. Fill in the token and IDs, then **Apply**.
 
 It now sits in the Docker tab like any other container, with start, stop, logs and update.
@@ -162,6 +164,6 @@ Good to know:
 
 ## Good to know when something is off
 
-- Created servers appear in the Docker tab as `GameBot-<name>`, so a folder plugin can group them with the pattern `^GameBot-`. They are marked *3rd Party*. Starting and stopping them there works.
+- Created servers appear in the Docker tab as `GameBot-<name>`, so a folder plugin can group them, and the bot itself, with the pattern `^GameBot-`. They are marked *3rd Party*. Starting and stopping them there works.
 - Deleted worlds are in `gameservers/_deleted`. Remove them yourself when you need the space.
 - The bot's log says who did what, and why something failed.

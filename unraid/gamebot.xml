@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>gamebot</Name>
+  <Name>GameBot-Manager</Name>
   <Repository>ghcr.io/silentchissi725/discord-gamebot:latest</Repository>
   <Registry>https://github.com/SilentChissi725/Discord-GameBot/pkgs/container/discord-gamebot</Registry>
   <Network>bridge</Network>
@@ -10,6 +10,7 @@
   <Project>https://github.com/SilentChissi725/Discord-GameBot</Project>
   <Overview>Lets friends create, start and stop game servers from Discord. They only reach servers made by the bot or listed in config.yml.</Overview>
   <Category>GameServers: Tools:Utilities</Category>
+  <Icon>https://raw.githubusercontent.com/SilentChissi725/Discord-GameBot/main/unraid/icon.png</Icon>
   <ExtraParams>--restart=unless-stopped --memory=256m --security-opt=no-new-privileges:true</ExtraParams>
   <Config Name="Discord bot token" Target="DISCORD_TOKEN" Default="" Mode="" Description="From the Discord Developer Portal. Keep it secret." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Discord server ID" Target="DISCORD_SERVER_ID" Default="" Mode="" Description="Commands only work in this Discord server." Type="Variable" Display="always" Required="true" Mask="false"/>
