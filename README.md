@@ -100,15 +100,19 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 `/setup ports` is the list of places where servers can run. Rows of three ports are enough for every game here, so this is all you need:
 
 ```
-10001-10003 play1.example.com
-10004-10006 play2.example.com
+12010-12012 play1.example.com:29928
+12013-12015 play2.example.com:31200
 ```
 
 A server keeps its address until it is deleted. Several servers can share one, and then one of them runs at a time. With two addresses, two games can be up at once.
 
-**With playit.gg:** make one tunnel per address, of the type TCP+UDP, with port count 3. playit chooses the public port, such as 29928. Use the same number as the local port, and write `29928-29930` in `/setup ports`. Behind it, write the address exactly as friends have to type it.
+In front are the ports on your machine. Behind them is the address exactly as friends type it, with the public port.
 
-The games run on the ports of their address, so that they also tell players the right ones. If an address is a list with gaps and the game needs a row, it uses its own ports instead.
+**With playit.gg:** make one tunnel per address, of the type TCP+UDP, with port count 3. Choose the local port yourself, such as 12010. playit chooses the public port, such as 29928, and shows it on the tunnel's page. Three ports then link up in order: 29928 to 12010, 29929 to 12011 and 29930 to 12012.
+
+Inside their container, games run on the public port, so that they also tell players the right one. Without a port in the address they use the ports in front. If an address is a list with gaps and the game needs a row, it uses its own ports instead.
+
+When you change an address, `/restart` or `/start` moves its servers to the new public port.
 
 ### Uploads
 

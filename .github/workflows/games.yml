@@ -9,7 +9,8 @@ on:
     inputs:
       games: {description: "Games to try, with commas. Empty: all", default: ""}
       old_mod: {description: "Conan Exiles: also try an old mod, to see the explanation", default: ""}
-      address: {description: "Ports to use", default: "10001-10003"}
+      address: {description: "Ports to use", default: "12010-12012"}
+      public: {description: "The address with a tunnel's public port", default: "play1.example.com:29928"}
       minutes: {description: "How long a game may take to start", default: "90"}
 
 permissions:
@@ -56,8 +57,9 @@ jobs:
           GAME: ${{ matrix.game }}
           MINUTES: ${{ inputs.minutes || 90 }}
           OLD_MOD: ${{ inputs.old_mod }}
-          ADDRESS: ${{ inputs.address || '10001-10003' }}
+          ADDRESS: ${{ inputs.address || '12010-12012' }}
+          PUBLIC: ${{ inputs.public || 'play1.example.com:29928' }}
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
-          sudo OLD_MOD="$OLD_MOD" ADDRESS="$ADDRESS" GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"
+          sudo OLD_MOD="$OLD_MOD" ADDRESS="$ADDRESS" PUBLIC="$PUBLIC" GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"

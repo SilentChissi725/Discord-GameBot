@@ -1,5 +1,10 @@
 # Changes
 
+## 0.15.0
+
+- The public port of a tunnel can differ from the port on your machine. Write it in the address, such as `12010-12012 play1.example.com:29928`, and the bot sets up each game for it. Servers you already have follow at their next `/start` or `/restart`.
+- `/setup ports` says so when an address has no public port.
+
 ## 0.14.0
 
 - Every built-in game takes mods now. New are Core Keeper (Steam Workshop links), Colony Survival and RuneScape: Dragonwilds (`/mod-upload`).

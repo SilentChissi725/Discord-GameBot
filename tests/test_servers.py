@@ -1094,6 +1094,37 @@ def test_a_server_from_before_moves_to_the_ports_of_its_address(world, client):
     assert "<Port>39580</Port>" in cfg.read_text()
 
 
+def test_a_tunnel_with_other_ports(world, client):
+    tunnel = MODDED.replace('39571: ""', '"39580-39582": "play1.example.com:29928", "39590-39592": plain, "39600,39602,39603": "loose:29928"')
+    world.path.write_text(tunnel)
+    s = world()
+
+    def seen(name):
+        c = client.containers.get(f"GameBot-{name}")
+        links = {int(b[0]["HostPort"]): int(k.split("/")[0]) for k, b in c.attrs["HostConfig"]["PortBindings"].items()}
+        return links, env_of(client, f"GameBot-{name}")["ARGS"]
+
+    assert s.create("modded", "one", ALICE, port="39580").address == "play1.example.com:29928"
+    assert seen("one") == ({39580: 29928, 39581: 29929, 39582: 29930}, "-port 29928 -query 29930")
+    s.create("modded", "two", ALICE, port="39590")
+    assert seen("two")[0] == {39590: 39590, 39591: 39591, 39592: 39592}
+    s.stop("two")
+
+    world.path.write_text(tunnel.replace(":29928", ":40112").replace("plain", "play2.example.com:31200") + "\n")
+    s.restart("one")
+    assert seen("one") == ({39580: 40112, 39581: 40113, 39582: 40114}, "-port 40112 -query 40114")
+    assert "<Port>40112</Port>" in (world.games / "one/data/cfg.xml").read_text()
+    assert s.find("one").address == "play1.example.com:40112"
+    s.start("two")
+    assert seen("two")[1] == "-port 31200 -query 31202"
+    same = client.containers.get("GameBot-two").id
+    s.restart("two")
+    assert client.containers.get("GameBot-two").id == same
+    world.path.write_text(tunnel.replace("play1.example.com:29928", "x:99999") + "\n\n")
+    s.restart("one")
+    assert seen("one")[1] == "-port 39580 -query 39582"  # that is not a port
+
+
 def test_mod_lists_from_the_workshop(world, client):
     world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
     s = world()

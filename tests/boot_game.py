@@ -178,9 +178,10 @@ def main() -> None:
     client = docker.from_env()
     config_file = mod.ConfigFile(config)
     template = config_file.get().templates[key]
+    public = os.environ.get("PUBLIC") or "test"  # what players type, such as play1.example.com:29928
     ports = os.environ.get("ADDRESS") or ",".join(str(p) for p, _ in template.ports)
     if template.ports:
-        config.write_text(f'port_pools: {{all: {{"{ports}": "test"}}, vintagestory: {{"{ports}": "test"}}}}\n')
+        config.write_text(f'port_pools: {{all: {{"{ports}": "{public}"}}, vintagestory: {{"{ports}": "{public}"}}}}\n')
     servers = mod.Servers(client, mod.ConfigFile(config), folder, str(folder))
     raw = {o.key: ANSWERS[o.key] for o in template.options if o.key in ANSWERS}
     expected = None
@@ -203,12 +204,13 @@ def main() -> None:
         container.reload()
         open_ports = listening(container)
         say("Listening:", {k: sorted(p for p in v if p < 32768 or p > 60999) for k, v in open_ports.items()})
-        inside = servers._inside_ports(template, mod.parse_ports(ports)[: len(template.ports)]) if template.ports else ()
-        for port, (usual, protocols) in zip(inside, template.ports, strict=True):
+        outside = mod.parse_ports(ports)[: len(template.ports)] if template.ports else ()
+        inside = servers._inside_ports(template, outside) if template.ports else ()
+        for port, here, (usual, protocols) in zip(inside, outside, template.ports, strict=True):
             for proto in protocols:
                 if port not in open_ports[proto] and (key, usual) not in UNUSED:
                     problems.append(f"nothing listens on {port}/{proto}")
-            say(f"Steam question on {port}:", ask_steam(port))
+            say(f"Steam question on {here}, which is {port} in the game:", ask_steam(here))
         stats = container.stats(stream=False)["memory_stats"]
         rows = Path(f"/proc/{container.attrs['State']['Pid']}/net/tcp").read_text().splitlines()[1:]
         say("TCP on:", [x.split()[1] for x in rows if x.split()[3] == "0A"])
