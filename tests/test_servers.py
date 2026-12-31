@@ -1,15 +1,20 @@
 """Runs against a real Docker engine, with busybox standing in for a game."""
 
+import base64
+import hashlib
+import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
+from xml.etree import ElementTree
 
 import docker
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+import game_files
 import servers as mod
 from backups import Backups
 from servers import BotError, ConfigFile, PortBusy, Servers, parse_config
@@ -684,11 +689,13 @@ def test_example_file_is_a_working_game():
     text = (mod.BUILTIN / "_example.yml").read_text()
     cfg = parse_config(POOLS, None, {"example.yml": text})
     assert cfg.problems == {} and len(cfg.templates["example"].options) == 3
-    commented = re.sub(r"(?m)^# (ready_log|mods|backup|no_new_privileges|port_pool)", r"\1", text)
+    commented = re.sub(r"(?m)^# (ready_log|mods|backup|no_new_privileges|port_pool|owner)", r"\1", text)
+    commented = re.sub(r"(?m)^# (files:|  /data/server.ini|    ServerName|    Difficulty)", r"\1", commented)
     commented = re.sub(r"(?m)^#(   (?:skip|before|after): )", r"\1", commented).replace("mygame ", "minecraft ")
     cfg = parse_config(POOLS, None, {"example.yml": commented})
     t = cfg.templates["example"]
-    assert cfg.problems == {} and t.ready_log and t.mods and t.backup_skip and t.backup_before and t.port_pool == "minecraft"
+    assert cfg.problems == {} and t.owner == (1000, 1000) and "{{NAME}}" in t.files["/data/server.ini"]
+    assert t.ready_log and t.mods and t.backup_skip and t.backup_before and t.port_pool == "minecraft"
 
 
 # ---------------------------------------------------------------- several ports
@@ -887,6 +894,15 @@ def test_shipped_config_is_valid():
         "minecraft-curseforge",
         "minecraft-modrinth",
         "vintage-story",
+        "valheim",
+        "space-engineers",
+        "dragonwilds",
+        "core-keeper",
+        "conan-exiles",
+        "7-days-to-die",
+        "colony-survival",
+        "project-zomboid",
+        "factorio",
     }
     assert cfg.pools["minecraft"] == cfg.pools["vintagestory"] == {(25570,): "", (25571,): "", (25572,): ""}
     assert cfg.share_ports is True and cfg.mod_uploads == "admins"
@@ -895,6 +911,182 @@ def test_shipped_config_is_valid():
         assert len(t.options) <= 5
         for o in t.options:
             assert len(o.label) <= 45 and len(o.hint) <= 100, o
+
+
+@pytest.mark.parametrize("key", sorted(parse_config("port_pools: {minecraft: {1: a}, vintagestory: {2: b}}").templates))
+def test_built_in_settings_files_are_valid(key):
+    t = parse_config(POOLS).templates[key]
+    for password in ("", "a-Password_1"):
+        values = {o.key: o.default or password for o in t.options}
+        for path, text in t.files.items():
+            made = game_files.new_text(path, text, {"NAME": "my-world", **values})
+            assert "{{" not in made and "[[" not in made
+            if path.endswith(".json"):
+                json.loads(made)
+            elif made.startswith("<"):
+                ElementTree.fromstring(made)
+        for value in t.env.values():
+            assert "{{" not in game_files.fill_env(value, {"NAME": "my-world", **values})
+    assert not t.ports or t.join_code is None
+    if "public list" in str(t):  # strangers see these, so nobody may forget the password
+        assert next(o for o in t.options if "PASSWORD" in o.key).required
+
+
+# ---------------------------------------------------------------- settings files, codes and owners
+
+
+FILES = CONFIG + r"""
+  configured:
+    label: Game with files
+    image: busybox:1
+    owner: 1000:1001
+    data: {/data: server, /data/deep/saved: world}
+    port: 7777
+    port_pool: small
+    memory: 64m
+    env: {ARGS: "+name {{NAME}}[[ +password {{PASSWORD}}]]", ODD: "{{OTHER}} [[x]]"}
+    backup: {skip: [server]}
+    files:
+      /data/deep/saved/cfg/Game.ini: |
+        [Server]
+        Name={{NAME}}
+        Password={{PASSWORD}}
+        Players={{PLAYERS}}
+      /data/admins.xml: |
+        <a>
+          [[<id>{{ADMIN}}</id>]]
+        </a>
+      /data/s.json: |
+        {"motd": "{{ADMIN}}"}
+    options:
+      PASSWORD: {label: Password}
+      PLAYERS: {label: Players, default: 8}
+      ADMIN: {label: Admin}
+  coded:
+    label: Game with a code
+    image: busybox:1
+    data: /data
+    memory: 64m
+    join_code: GAME_ID
+    options: {MODE: {label: Mode, choices: [a, b]}}
+"""
+
+
+def test_settings_files_follow_the_form(world, client):
+    world.path.write_text(FILES)
+    s = world()
+    s.create("configured", "one", ALICE, raw={"PASSWORD": "a&b", "ADMIN": 'x<"y'})
+    top = world.games / "one"
+    ini, xml = top / "world/cfg/Game.ini", top / "server/admins.xml"
+    assert ini.read_text() == "[Server]\nName=one\nPassword=a&b\nPlayers=8\n"
+    assert ElementTree.fromstring(xml.read_text()).findtext("id") == 'x<"y'
+    assert json.loads((top / "server/s.json").read_text()) == {"motd": 'x<"y'}
+    # Also the place where Docker puts one folder inside the other belongs to the game.
+    for path in (top, top / "server", top / "server/deep", top / "server/deep/saved", top / "world/cfg", ini, xml):
+        assert (path.stat().st_uid, path.stat().st_gid) == (1000, 1001), path
+    env = env_of(client, "GameBot-one")
+    assert env["ARGS"] == "+name one +password a&b" and env["ODD"] == "{{OTHER}} [[x]]"
+
+    # The game and the admin write in it too. Only what was answered differently may change.
+    ini.write_text("[Server]\r\nPassword = a&b\r\nExtra=1\r\nPlayers=12\r\n[Rates]\r\nXP=3\r\n")
+    s.configure("one", ALICE, False, {"PASSWORD": "new", "PLAYERS": "8", "ADMIN": ""})
+    assert ini.read_text() == "[Server]\nPassword=new\nExtra=1\nPlayers=12\n[Rates]\nXP=3\n"
+    assert "<id>" not in xml.read_text()
+    assert ini.stat().st_uid == 1000 and s.find("one").running
+    s.configure("one", ALICE, False, {"PASSWORD": "", "PLAYERS": "9", "ADMIN": "z"})
+    assert "Password=\n" in ini.read_text() and "Players=9\n" in ini.read_text() and "<id>z</id>" in xml.read_text()
+    assert env_of(client, "GameBot-one")["ARGS"] == "+name one"
+
+    before = ini.read_text()
+    s.stop("one")
+    s.start("one")
+    assert ini.read_text() == before
+    # The game itself is not kept after /delete; the world is.
+    s.delete("one", ALICE, False)
+    kept = next((world.games / "_deleted").iterdir())
+    assert (kept / "world/cfg/Game.ini").exists() and not (kept / "server").exists()
+
+
+def test_a_line_that_the_game_left_out_comes_back_in_its_place():
+    text = "[A]\nName={{NAME}}\nPassword={{P}}\n[B]\nX={{X}}\n"
+    now = "[Z]\nq=1\n[A]\nName=one\n[B]\nX=1\n"
+    old, new = {"NAME": "one", "P": "", "X": "1"}, {"NAME": "one", "P": "s", "X": "1"}
+    assert game_files.changed_text("a.ini", text, new, old, now) == "[Z]\nq=1\n[A]\nName=one\nPassword=s\n[B]\nX=1\n"
+    assert game_files.changed_text("a.ini", text, new, old, "") == "[A]\nName=one\nPassword=s\n[B]\nX=1\n"
+    assert game_files.changed_text("a.ini", text, new, new, now) == now
+
+
+def test_space_engineers_password():
+    text = "{{P:hash}}\n{{P:salt}}"
+    made, salt = game_files.new_text("a.cfg", text, {"P": "geheim"}).split("\n")
+    wanted = hashlib.pbkdf2_hmac("sha1", b"geheim", base64.b64decode(salt), 10_000, 20)
+    assert base64.b64decode(made) == wanted and len(base64.b64decode(salt)) == 16
+    assert game_files.new_text("a.cfg", text, {"P": ""}) == "\n"
+
+
+def test_settings_files_never_follow_links(world, tmp_path):
+    world.path.write_text(FILES)
+    s = world()
+    s.create("configured", "one", ALICE)
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "Game.ini").write_text("Password=\n")
+    cfg = world.games / "one/world/cfg"
+    change = {"PASSWORD": "new"}
+    (cfg / "Game.ini").unlink()
+    (cfg / "Game.ini").symlink_to(secret / "Game.ini")
+    with pytest.raises(BotError, match="nothing was changed"):
+        s.configure("one", ALICE, False, change)
+    (cfg / "Game.ini").unlink()
+    cfg.rmdir()
+    cfg.symlink_to(secret)
+    with pytest.raises(BotError, match="nothing was changed"):
+        s.configure("one", ALICE, False, change)
+    assert (secret / "Game.ini").read_text() == "Password=\n"
+    assert s.find("one").running and json.loads(s.find("one").values)["PASSWORD"] == ""
+
+
+def test_game_with_a_code_needs_no_port(world, client):
+    world.path.write_text(FILES)
+    s = world()
+    one, two = s.create("coded", "one", ALICE), s.create("coded", "two", ALICE, port="39570")
+    assert one.running and two.running and one.by_code and one.address != two.address
+    assert re.fullmatch(r"[A-Za-z2-9]{20}", one.address) and not set("YyxO0") & set(one.address)
+    assert env_of(client, "GameBot-one")["GAME_ID"] == one.address and one.ports == frozenset()
+    after = s.configure("one", ALICE, False, {"MODE": "b"})
+    assert after.address == one.address and after.running
+    s.stop("one")
+    s.start("one")
+    assert s.find("one").address == one.address
+
+
+@pytest.mark.parametrize(
+    "text,why",
+    [
+        ("files: {/etc/passwd: a}", "not inside a data folder"),
+        ("files: {/d/../x: a}", "not inside a data folder"),
+        ("files: {/d/a: '{{NOPE}}'}", "uses NOPE"),
+        ("owner: root", "owner has to be numbers"),
+        ("mods: {folder: a/../b, files: [.x]}", "is not a folder"),
+    ],
+)
+def test_mistakes_in_the_new_settings(text, why):
+    cfg = parse_config(POOLS, None, {"g.yml": GAME + text})
+    assert why in cfg.problems["g.yml"]
+
+
+def test_broken_docker_version_is_reported(world, monkeypatch):
+    s = world()
+    monkeypatch.setattr(s.client, "version", lambda: {"Version": "29.4.2"})
+    assert "Update" in s.docker_problem()
+    monkeypatch.setattr(s.client, "version", lambda: {"Version": "29.4.3"})
+    assert s.docker_problem() is None
+
+
+def test_a_game_gets_its_usual_port_if_it_is_free(world):
+    world.path.write_text(FILES.replace("39571: \"\"", "39571: \"\", 39572-39573: \"\", 7777: \"usual\""))
+    s = world(max_running=20)
+    assert s.create("configured", "one", ALICE).address == "usual"
 
 
 # ---------------------------------------------------------------- /setup
