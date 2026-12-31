@@ -6,8 +6,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: |
-          mkdir -p /tmp/w && chmod 777 /tmp/w
-          docker run --rm --entrypoint bash -v /tmp/w:/w cm2network/steamcmd:root -c '/home/steam/steamcmd/steamcmd.sh +force_install_dir /w/colony +login anonymous +app_update 748090 +force_install_dir /w/dw +app_update 4019830 +quit' 2>&1 | tail -8
+          mkdir -p /tmp/w/colony /tmp/w/dw && chmod -R 777 /tmp/w
+          for a in 'colony 748090' 'dw 4019830'; do set -- $a; docker run --rm --entrypoint bash -v /tmp/w:/w cm2network/steamcmd:latest -c "/home/steam/steamcmd/steamcmd.sh +force_install_dir /w/$1 +login anonymous +app_update $2 +quit" 2>&1 | tail -3; done
           cd /tmp/w; echo "== colony mods"; sudo find colony/gamedata/mods -maxdepth 4 | head -60
           for f in $(sudo find colony/gamedata -iname 'modInfo.json' | tr ' ' '?' | head -4); do echo "== $f"; sudo head -c 900 "$f"; echo; done
           echo "== dw"; sudo find dw/RSDragonwilds/Content -maxdepth 3 | head -50; sudo ls -la dw/RSDragonwilds/Content/Paks | head -40
