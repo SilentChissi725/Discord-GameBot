@@ -64,6 +64,7 @@ options:
   #   label: Mods
   #   links: {'(?:https://steamcommunity\.com/sharedfiles/filedetails/\?id=)?(\d+)': MODS}
   #   join: ','
+  #   with_required: true   # add the Steam Workshop mods that these need
 
 # ---- Extras --------------------------------------------------------------------
 
@@ -91,6 +92,9 @@ options:
 # Lets people use /mods, /mod-upload and /mod-remove. The folder is inside "data".
 # Add "unzip: true" if the game wants a folder per mod instead of the .zip.
 # mods: {folder: mods, files: [.zip]}
+# "unzip: modInfo.json" does the same for folders with that file in it, "flat: true" puts the
+# files of a .zip straight into the folder. "workshop" lets the bot download the mods in the
+# option MODS with SteamCMD, for games that cannot do that themselves. See core-keeper.yml.
 
 # The game runs on the ports of its address, instead of on the ones above. Pass them on with
 # {{PORT}}, {{PORT2}} and so on, under "env" or "files".

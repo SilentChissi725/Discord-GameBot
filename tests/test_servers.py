@@ -1311,6 +1311,25 @@ def test_mods_without_folders(world):
         s.save_mod("two", ALICE, True, "m.zip", zipped({"dll/main.dll": ""}))
 
 
+def test_older_servers_get_the_mods_folder(world, client):
+    before = SWITCHED.replace("data: {/data: server, /data/Paks/~mods: mods}", "data: {/data: server}")
+    before = before.replace("    mods: {folder: mods, files: [.pak, .zip], flat: true}\n", "")
+    assert before.count("mods:") == 1
+    world.path.write_text(before)
+    s = world()
+    s.create("flat", "one", ALICE)
+    (world.games / "one/server/save").write_text("world")
+    world.path.write_text(SWITCHED)
+    s = world()
+    s.save_mod("one", ALICE, True, "y.pak", b"any")
+    s.restart("one")
+    c = client.containers.get("GameBot-one")
+    assert c.exec_run("cat /data/Paks/~mods/y.pak /data/save").output == b"anyworld"
+    s.restart("one")
+    assert client.containers.get("GameBot-one").id == c.id  # only once
+    assert len(client.containers.list(all=True, filters={"name": "GameBot-one"})) == 1
+
+
 class Page(io.BytesIO):
     status = 200
 

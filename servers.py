@@ -953,7 +953,7 @@ class Servers:
         if not server.running:
             raise BotError(f"**{server.name}** is stopped. Use `/start` instead.")
         self.shut_down(server)
-        self._start(server.container_id)
+        self._start(self._with_mods_folder(server))
         return server
 
     def _start(self, container_id: str) -> None:
@@ -986,15 +986,31 @@ class Servers:
 
     def _start_or_rebuild(self, server: Server) -> None:
         """A container that failed on its port is made again, so that the next start is a clean one."""
+        container_id = self._with_mods_folder(server)
         try:
-            self._start(server.container_id)
+            self._start(container_id)
         except PortTaken:
+            server = self.find(server.name)
             template = self.config.get().templates.get(server.template)
             if template:
                 self._rebuild(server, template, json.loads(server.values))
             else:
                 log.error("If %s stays unreachable later, open it in Unraid and press Apply", server.name)
             raise
+
+    def _with_mods_folder(self, server: Server) -> str:
+        """A server from before its game took mods has no folder for them, so it is made again."""
+        template = self.config.get().templates.get(server.template)
+        if server.owner_id is not None and template and template.mods:
+            wanted = {inside for inside, folder in template.data.items() if folder == template.mods.folder}
+            mounts = self.client.containers.get(server.container_id).attrs["Mounts"]
+            if wanted - {m["Destination"] for m in mounts}:
+                try:
+                    self._rebuild(server, template, json.loads(server.values))
+                except BotError:
+                    log.warning("%s starts without its mods folder", server.name)
+                return self.find(server.name).container_id
+        return server.container_id
 
     def _check_running_limit(self, leaving: Server | None = None) -> None:
         running = [s.name for s in self.list() if s.running and s != leaving]

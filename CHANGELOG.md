@@ -1,5 +1,10 @@
 # Changes
 
+## 0.14.0
+
+- Every built-in game takes mods now. New are Core Keeper (Steam Workshop links), Colony Survival and RuneScape: Dragonwilds (`/mod-upload`).
+- Mods that a Steam Workshop mod needs are added for Core Keeper, Conan Exiles and Project Zomboid.
+
 ## 0.13.0
 
 - Mods by link: Steam Workshop for Conan Exiles, Project Zomboid and Space Engineers, Thunderstore for Valheim. The mods that a Valheim mod needs come along, and the bot looks up the mod names for Project Zomboid.

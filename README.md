@@ -77,17 +77,20 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 | Game | Ports | Memory limit | Disk | Mods | Good to know |
 |---|---|---|---|---|---|
 | 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
-| Colony Survival | 1, TCP | 6 GB | 1 GB | | In the public list |
+| Colony Survival | 1, TCP | 6 GB | 1 GB | `/mod-upload` | In the public list |
 | Conan Exiles | 3, UDP | 16 GB | 5 GB | Workshop links | In the public list. Uses 8 GB even when nobody plays. Mods have to be up to date, or the server does not start |
-| Core Keeper | none | 6 GB | 1 GB | | Friends join with the code that the bot shows. Works for players on Steam |
+| Core Keeper | none | 6 GB | 1 GB | Workshop links | Friends join with the code that the bot shows. Works for players on Steam |
 | Factorio | 1, UDP | 4 GB | 1 GB | `/mod-upload` | |
 | Project Zomboid | 2, UDP | 11 GB | 8 GB | Workshop links | The bot looks up the names of the mods. You can correct them under **More settings** |
-| RuneScape: Dragonwilds | 2, UDP | 8 GB | 9 GB | | In the public list. The form asks for your Player ID, from the game's settings |
+| RuneScape: Dragonwilds | 2, UDP | 8 GB | 9 GB | `/mod-upload` | In the public list. The form asks for your Player ID, from the game's settings |
 | Space Engineers | 1, UDP | 12 GB | 15 GB | Workshop links | In the public list. The first start takes 10 to 60 minutes. The CPU needs AVX2 |
 | Valheim | 2, UDP | 6 GB | 7 GB | Thunderstore links, `/mod-upload` | Mods that a mod needs come along |
 
 - `/settings` has a second page, **More settings**, with things like friendly fire, loot and the size of the world.
 - Players need most mods as well. The mod's page says so.
+- Mods that a Workshop mod needs are added to the list for you.
+- **Colony Survival:** Steam only gives these mods to people who own the game. Subscribe to the mod on your PC, zip its folder (`steamapps/workshop/content/366090/<number>`) and upload it. The bot switches it on.
+- **Dragonwilds:** only mods made of `.pak`, `.ucas` and `.utoc` files work. Mods that need UE4SS do not, because the server runs on Linux.
 - To update mods, open `/settings` and save, or use `/restart` for Workshop mods.
 - Games in the public list show your home IP address there, whatever tunnel you use, and the game cannot turn that off. That is why their password is required. Friends join with the address from the bot, not from that list.
 - Disk space is per server, because each has its own copy of the game. `/delete` keeps the world and removes the game.
