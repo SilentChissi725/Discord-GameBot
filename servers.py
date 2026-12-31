@@ -28,7 +28,7 @@ from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 log = logging.getLogger("gamebot")
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,23}")
-PREFIX = "game-"
+PREFIX = "GameBot-"
 BUILTIN = Path(__file__).with_name("templates.yml")
 LABEL = "gamebot."
 STOP_SECONDS = 90
@@ -390,6 +390,17 @@ class Servers:
         self.timezone = timezone
         self._lock = threading.Lock()
         self._ready: set[tuple[str, str]] = set()
+
+    def rename_containers(self) -> None:
+        """Gives servers from before a change of PREFIX the current container name."""
+        for c in self.client.containers.list(all=True, filters={"label": f"{LABEL}managed=true"}):
+            name = PREFIX + c.labels[f"{LABEL}name"]
+            if c.name != name:
+                try:
+                    c.rename(name)
+                    log.info("Renamed the container %s to %s", c.name, name)
+                except APIError as exc:
+                    log.warning("Could not rename %s to %s: %s", c.name, name, exc)
 
     # ---- reading
 

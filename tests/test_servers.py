@@ -87,7 +87,7 @@ def test_created_container_is_locked_down(world, client):
     s = world()
     made = s.create("fake", "My World", ALICE, raw={"OPS": "Steve_1", "MODE": "creative"})
     assert (made.name, made.address, made.status) == ("my-world", "a.example:1", "running")
-    c = client.containers.get("game-my-world")
+    c = client.containers.get("GameBot-my-world")
     host = c.attrs["HostConfig"]
     assert [(m["Source"], m["Destination"]) for m in c.attrs["Mounts"]] == [
         (str(world.games / "my-world"), "/data")
@@ -226,16 +226,16 @@ def test_never_runs_without_its_port(world, client):
                 s.start("one")
             assert not s.find("one").running
     assert s.start("one") and s.find("one").running
-    ports = client.containers.get("game-one").attrs["NetworkSettings"]["Ports"]
+    ports = client.containers.get("GameBot-one").attrs["NetworkSettings"]["Ports"]
     assert ports["25565/tcp"][0]["HostPort"] == "39570"
-    assert [c.name for c in client.containers.list(all=True) if "game-one" in c.name] == ["game-one"]
+    assert [c.name for c in client.containers.list(all=True) if "GameBot-one" in c.name] == ["GameBot-one"]
 
 
 def test_ready_log(world, client):
     s = world()
     made = s.create("slow", "one", ALICE)
     assert made.status == "starting"
-    client.containers.get("game-one").exec_run(["sh", "-c", "echo game is ready > /proc/1/fd/1"])
+    client.containers.get("GameBot-one").exec_run(["sh", "-c", "echo game is ready > /proc/1/fd/1"])
     time.sleep(0.5)
     assert s.status_of(made) == "running"
     time.sleep(1.1)
@@ -409,14 +409,24 @@ def test_changing_settings_keeps_everything_else(world, client):
     after = s.configure("one", ALICE, False, {"MODE": "creative", "VERSION": "1.8.9", "OPS": ""})
     assert after.running and after.container_id != before.container_id
     assert (after.ports, after.owner_id, after.address) == (before.ports, ALICE, before.address)
-    env = env_of(client, "game-one")
+    env = env_of(client, "GameBot-one")
     assert env["MODE"] == "creative" and "OPS" not in env
-    assert client.containers.get("game-one").attrs["Config"]["Image"] == "busybox:old"
+    assert client.containers.get("GameBot-one").attrs["Config"]["Image"] == "busybox:old"
     assert (world.games / "one" / "level.dat").read_text() == "precious"
-    assert [c.name for c in client.containers.list(all=True) if "game-one" in c.name] == ["game-one"]
+    assert [c.name for c in client.containers.list(all=True) if "GameBot-one" in c.name] == ["GameBot-one"]
 
     s.stop("one")
     assert not s.configure("one", BOB, True, {}).running  # a stopped server stays stopped
+
+
+def test_old_container_names_are_updated(world, client):
+    s = world()
+    s.create("fake", "one", ALICE)
+    client.containers.get("GameBot-one").rename("game-one")
+    s.rename_containers()
+    s.rename_containers()
+    assert client.containers.get("GameBot-one").status == "running"
+    assert client.containers.get("gbtest-private") and client.containers.get("gbtest-allowed")
 
 
 def test_failed_change_puts_the_old_server_back(world, monkeypatch):
@@ -439,9 +449,9 @@ def test_curseforge_key_is_passed_only_where_asked(world, client, monkeypatch):
     s = world()
     s.create("fake", "one", ALICE)
     s.create("slow", "two", ALICE)
-    assert env_of(client, "game-one")["CF_API_KEY"] == "$2a$10$abc"
-    assert "CF_API_KEY" not in env_of(client, "game-two")
-    assert "top-secret" not in str(client.containers.get("game-one").attrs)
+    assert env_of(client, "GameBot-one")["CF_API_KEY"] == "$2a$10$abc"
+    assert "CF_API_KEY" not in env_of(client, "GameBot-two")
+    assert "top-secret" not in str(client.containers.get("GameBot-one").attrs)
     with pytest.raises(ValueError, match="Discord token"):
         parse_config(CONFIG.replace("[CF_API_KEY]", "[DISCORD_TOKEN]"))
 
@@ -530,7 +540,7 @@ def test_several_data_folders(world, client):
     world.path.write_text(CONFIG.replace("data: /data\n    port: 42420", "data: [/srv/game, /srv/steam]\n    port: 42420"))
     s = world()
     s.create("slow", "one", ALICE)
-    mounts = {m["Destination"]: m["Source"] for m in client.containers.get("game-one").attrs["Mounts"]}
+    mounts = {m["Destination"]: m["Source"] for m in client.containers.get("GameBot-one").attrs["Mounts"]}
     assert mounts == {
         "/srv/game": str(world.games / "one" / "game"),
         "/srv/steam": str(world.games / "one" / "steam"),

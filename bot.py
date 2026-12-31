@@ -39,10 +39,13 @@ async def answer_error(interaction: discord.Interaction, error: Exception) -> No
     text = explain(error)
     if interaction.type is discord.InteractionType.autocomplete:
         return
-    if interaction.response.is_done():
-        await interaction.edit_original_response(content=text, view=None)
-    else:
-        await interaction.response.send_message(text, ephemeral=True)
+    try:
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=text, view=None)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
+    except discord.HTTPException as exc:
+        log.warning("Could not show the error in Discord: %s", exc)
 
 
 class Tree(app_commands.CommandTree):
@@ -214,7 +217,7 @@ class UploadForm(discord.ui.Modal, title="Upload mods"):
         self.bot, self.server, self.admin = bot, server, admin
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer()
+        await interaction.response.defer(thinking=True)
         lines = []
         for file in self.files.component.values:
             # "title" keeps the real name when Discord had to change it
@@ -399,7 +402,7 @@ def add_commands(bot: GameBot) -> None:
     ) -> None:
         async def make(answer: discord.Interaction, raw: dict[str, str]) -> None:
             chosen.clean(raw)  # a typing mistake is answered privately, before anything is posted
-            await answer.response.defer()
+            await answer.response.defer(thinking=True)  # a form needs this to get a message to edit
             found = await asyncio.to_thread(servers.create, template, name, answer.user.id, port, raw)
             note(answer, f"created {found.name} from {template}")
             if found.running:
@@ -431,7 +434,7 @@ def add_commands(bot: GameBot) -> None:
 
         async def save(answer: discord.Interaction, raw: dict[str, str]) -> None:
             template.clean(raw)
-            await answer.response.defer()
+            await answer.response.defer(thinking=True)  # a form needs this to get a message to edit
             await answer.edit_original_response(content=f"🟠 Changing **{found.name}**…")
             changed = await asyncio.to_thread(servers.configure, found.name, answer.user.id, admin, raw)
             note(answer, f"changed the settings of {found.name}")
@@ -548,6 +551,7 @@ def main() -> None:
             minecraft_eula=setting("MINECRAFT_EULA", "false").lower() == "true",
             timezone=setting("TZ", "Etc/UTC"),
         )
+        servers.rename_containers()
         found = servers.list()
     except (docker.errors.DockerException, RuntimeError) as exc:
         sys.exit(f"Docker is not available to the bot: {exc}")

@@ -64,7 +64,7 @@ These games come with the bot and are updated with it: Minecraft (Paper or Vanil
 ### Vintage Story
 
 - **Mods:** enter mod IDs from mods.vintagestory.at. Mods they depend on come along. Your own mods go in with `/mod-upload`.
-- **Admin rights:** open the terminal on Unraid, type `docker attach game-NAME`, then `/op PlayerName`. Leave with Ctrl+P, Ctrl+Q. Ctrl+C would stop the server.
+- **Admin rights:** open the terminal on Unraid, type `docker attach GameBot-NAME`, then `/op PlayerName`. Leave with Ctrl+P, Ctrl+Q. Ctrl+C would stop the server.
 - **Other settings:** `serverconfig.json` is in the server's folder.
 
 ### Uploads
@@ -162,6 +162,6 @@ Good to know:
 
 ## Good to know when something is off
 
-- Created servers appear in the Docker tab as `game-<name>` and are marked *3rd Party*. Starting and stopping them there works.
+- Created servers appear in the Docker tab as `GameBot-<name>`, so a folder plugin can group them with the pattern `^GameBot-`. They are marked *3rd Party*. Starting and stopping them there works.
 - Deleted worlds are in `gameservers/_deleted`. Remove them yourself when you need the space.
 - The bot's log says who did what, and why something failed.

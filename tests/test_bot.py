@@ -29,7 +29,14 @@ def interaction(guild=GUILD, roles=(PLAYER,), kind=discord.InteractionType.appli
         autocomplete=AsyncMock(),
         is_done=lambda: done,
     )
-    i.edit_original_response = AsyncMock()
+
+    async def edit(**_):
+        """Like Discord: a form that was answered without "thinking" has no message to edit."""
+        if kind is discord.InteractionType.modal_submit:
+            if not i.response.defer.await_args or not i.response.defer.await_args.kwargs.get("thinking"):
+                raise discord.NotFound(MagicMock(status=404), "Unknown Message")
+
+    i.edit_original_response = AsyncMock(side_effect=edit)
     i.followup.send = AsyncMock()
     return i
 
@@ -225,7 +232,7 @@ def test_create_with_a_form(monkeypatch):
         form = i.response.send_modal.await_args.args[0]
 
         fill(form, VERSION="banana")
-        wrong = interaction()
+        wrong = interaction(kind=discord.InteractionType.modal_submit)
         with pytest.raises(BotError) as error:
             await form.on_submit(wrong)
         await form.on_error(wrong, error.value)
@@ -233,10 +240,12 @@ def test_create_with_a_form(monkeypatch):
         b.servers.create.assert_not_called()
 
         fill(form, VERSION="1.20.1", OPS="Steve", TYPE="VANILLA")
-        answer = interaction()
+        answer = interaction(kind=discord.InteractionType.modal_submit)
         await form.on_submit(answer)
         raw = {"TYPE": "VANILLA", "VERSION": "1.20.1", "MODE": "survival", "DIFFICULTY": "normal", "OPS": "Steve"}
         b.servers.create.assert_called_once_with("minecraft", "one", 5, None, raw)
+        assert "Created" in answer.edit_original_response.await_args.kwargs["content"]
+        assert "is up" in answer.followup.send.await_args.args[0]
 
     asyncio.run(go())
 
@@ -251,7 +260,7 @@ def test_settings_form_shows_current_values():
         await command(b, "settings").callback(i, "two")
         form = i.response.send_modal.await_args.args[0]
         fill(form)
-        answer = interaction()
+        answer = interaction(kind=discord.InteractionType.modal_submit)
         await form.on_submit(answer)
         raw = b.servers.configure.call_args.args[3]
         assert (raw["DIFFICULTY"], raw["OPS"], raw["TYPE"]) == ("hard", "Steve", "PAPER")
@@ -275,7 +284,7 @@ def test_mod_upload():
             NS(filename="big.jar", title=None, size=10**9, read=AsyncMock()),
         ]
         form.files.component._values = files
-        answer = interaction()
+        answer = interaction(kind=discord.InteractionType.modal_submit)
         await form.on_submit(answer)
         assert b.servers.save_mod.call_args_list[0].args == ("one", 5, False, "Cool Mod.jar", b"PK1")
         files[2].read.assert_not_awaited()
