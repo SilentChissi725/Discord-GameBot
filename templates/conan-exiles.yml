@@ -50,10 +50,11 @@ options:
     required: true
   WS_CONTENT:
     label: Mods (optional)
-    hint: Paste Steam Workshop links or IDs, in the right order. Every player needs the same mods.
+    hint: Steam Workshop links or IDs, in the right order. What they need comes along.
     links:
       '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': WS_CONTENT
     join: ' '
+    with_required: true
   PVP:
     label: Players can hurt each other
     choices: {False: 'No', True: 'Yes'}
