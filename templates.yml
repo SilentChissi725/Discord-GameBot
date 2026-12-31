@@ -10,6 +10,7 @@ minecraft:
   memory: 5g          # the most this server can ever use
   cpus: 3
   needs_minecraft_eula: true
+  ready_log: 'For help, type "help"'
   mods: {folder: plugins, files: [.jar]}
   env:
     MEMORY: 4G        # keep 1 to 2 GB below "memory"
@@ -51,6 +52,7 @@ minecraft-mods:
   memory: 8g
   cpus: 4
   needs_minecraft_eula: true
+  ready_log: 'For help, type "help"'
   secrets: &secrets [CF_API_KEY]
   mods: {folder: mods, files: [.jar]}
   env: &modded
@@ -84,6 +86,7 @@ minecraft-curseforge:
   memory: 8g
   cpus: 4
   needs_minecraft_eula: true
+  ready_log: 'For help, type "help"'
   secrets: *secrets
   mods:
     folder: mods
@@ -128,6 +131,7 @@ minecraft-modrinth:
   memory: 8g
   cpus: 4
   needs_minecraft_eula: true
+  ready_log: 'For help, type "help"'
   secrets: *secrets
   mods: {folder: mods, files: [.jar]}
   env:
@@ -153,6 +157,7 @@ vintage-story:
   port_pool: vintagestory
   memory: 6g
   cpus: 3
+  ready_log: Dedicated Server now running on Port
   mods: {folder: Mods, files: [.zip]}
   env:
     VS_WHITELIST_MODE: 1   # 1 = everyone may join, 2 = only players on the whitelist

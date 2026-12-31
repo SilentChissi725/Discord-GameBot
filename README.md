@@ -166,4 +166,5 @@ Good to know:
 
 - Created servers appear in the Docker tab as `GameBot-<name>`, so a folder plugin can group them, and the bot itself, with the pattern `^GameBot-`. They are marked *3rd Party*. Starting and stopping them there works.
 - Deleted worlds are in `gameservers/_deleted`. Remove them yourself when you need the space.
+- A server counts as up once the game says it finished loading. If that takes more than 14 minutes, Discord no longer allows a reply to the command, so the bot posts in the channel. If it has no permission to write there, it sends a direct message.
 - The bot's log says who did what, and why something failed.

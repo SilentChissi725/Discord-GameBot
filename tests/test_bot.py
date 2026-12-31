@@ -294,6 +294,47 @@ def test_mod_upload():
     asyncio.run(go())
 
 
+def test_ready_ping_waits_and_still_arrives_late(monkeypatch):
+    async def go():
+        clock = [0.0]
+
+        async def sleep(seconds):
+            clock[0] += seconds
+
+        monkeypatch.setattr(mod.asyncio, "sleep", sleep)
+        monkeypatch.setattr(mod, "time", NS(monotonic=lambda: clock[0]))
+        b = make()
+        b.servers.status_of.side_effect = lambda _: "running" if clock[0] > 40 * 60 else "starting"
+        i = interaction()
+        i.channel.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "no access"))
+        i.user.send = AsyncMock()
+        await b.announce_when_ready(i, SRV)
+        i.followup.send.assert_not_awaited()  # Discord would refuse it by now
+        assert "is up" in i.user.send.await_args.args[0] and clock[0] > 40 * 60
+
+    asyncio.run(go())
+
+
+def test_only_the_newest_start_is_announced(monkeypatch):
+    async def go():
+        b = make()
+        polls = []
+
+        def status(_):
+            polls.append(1)
+            if len(polls) == 1:
+                b.watching["one"] = object()
+            return "running"
+
+        monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+        b.servers.status_of.side_effect = status
+        i = interaction()
+        await b.announce_when_ready(i, SRV)
+        i.followup.send.assert_not_awaited()
+
+    asyncio.run(go())
+
+
 def test_missing_mods_are_announced(monkeypatch):
     async def go():
         monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())

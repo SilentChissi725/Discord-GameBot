@@ -18,7 +18,7 @@ import stat
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import docker
@@ -32,7 +32,7 @@ PREFIX = "GameBot-"
 BUILTIN = Path(__file__).with_name("templates.yml")
 LABEL = "gamebot."
 STOP_SECONDS = 90
-READY_LOG_SECONDS = 30 * 60  # after this, stop reading logs and assume it is up
+LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 
 
@@ -328,7 +328,7 @@ class Server:
 
     @property
     def running(self) -> bool:
-        return self.status in ("running", "starting", "restarting", "paused")
+        return self.status in ("running", "starting", "not responding", "restarting", "paused")
 
 
 @dataclass(frozen=True)
@@ -389,7 +389,9 @@ class Servers:
         self.minecraft_eula = minecraft_eula
         self.timezone = timezone
         self._lock = threading.Lock()
+        # Per start of a container: the ones that finished loading, and how far logs were read.
         self._ready: set[tuple[str, str]] = set()
+        self._log_read: dict[tuple[str, str], float] = {}
 
     def rename_containers(self) -> None:
         """Gives servers from before a change of PREFIX the current container name."""
@@ -448,28 +450,41 @@ class Servers:
         state = container.attrs["State"]
         if state["Status"] == "running":
             health = (state.get("Health") or {}).get("Status")
-            if health == "starting" or (health is None and not self._is_ready(container)):
+            if not self._is_ready(container, health):
                 return "starting"
-            return "running"
+            return "not responding" if health == "unhealthy" else "running"
         return {"exited": "stopped", "created": "stopped", "dead": "stopped"}.get(
             state["Status"], state["Status"]
         )
 
-    def _is_ready(self, container) -> bool:
-        """For images without a health check: has the game printed its 'ready' line yet?"""
-        template = self.config.get().templates.get(container.labels.get(f"{LABEL}template"))
-        if template is None or not template.ready_log:
-            return True
+    def _is_ready(self, container, health: str | None) -> bool:
+        """Has the game finished loading since this start?
+
+        The game's own 'ready' line decides. A health check alone is not enough: big modpacks
+        take longer than it allows, so it reports "unhealthy" while they are still loading.
+        """
         started = container.attrs["State"]["StartedAt"]
         run = (container.id, started)
         if run in self._ready:
             return True
-        began = datetime.fromisoformat(started[:19]).replace(tzinfo=timezone.utc)
-        old = (datetime.now(timezone.utc) - began).total_seconds() > READY_LOG_SECONDS
-        if old or template.ready_log.encode() in container.logs(since=int(began.timestamp())):
+        template = self.config.get().templates.get(container.labels.get(f"{LABEL}template"))
+        line = template.ready_log if template else None
+        began = datetime.fromisoformat(started).timestamp()
+        now = time.time()
+        long_ago = now - began > LONG_AGO_SECONDS
+
+        if line and line.encode() in container.logs(since=max(began, self._log_read.get(run, 0) - 2)):
+            ready = True
+        elif line:  # the line can be gone from the log of a server that has been up for days
+            ready = long_ago and health in (None, "healthy")
+        else:
+            ready = long_ago or health in (None, "healthy")
+        if ready:
             self._ready.add(run)
-            return True
-        return False
+            self._log_read.pop(run, None)
+        else:
+            self._log_read[run] = now
+        return ready
 
     def find(self, name: str) -> Server:
         """The only way from a typed name to a container."""

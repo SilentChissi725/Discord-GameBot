@@ -23,8 +23,9 @@ log = logging.getLogger("gamebot")
 CONFIG = Path("/config/config.yml")
 GAMES = Path("/games")
 MAX_MOD_BYTES = 100 * 1024 * 1024
-WATCH_SECONDS = 12 * 60  # Discord allows follow-up messages for 15 minutes
-ICONS = {"running": "🟢", "starting": "🟡", "restarting": "🟠", "paused": "⏸️"}
+WATCH_SECONDS = 2 * 60 * 60
+REPLY_SECONDS = 14 * 60  # Discord allows replies to a command for 15 minutes
+ICONS = {"running": "🟢", "starting": "🟡", "restarting": "🟠", "paused": "⏸️", "not responding": "🔴"}
 
 
 def explain(error: Exception) -> str:
@@ -74,6 +75,7 @@ class GameBot(discord.Client):
         self.guild = discord.Object(guild_id)
         self.player_role = player_role
         self.admin_role = admin_role
+        self.watching: dict[str, object] = {}
         self.tree = Tree(self)
         add_commands(self)
 
@@ -120,36 +122,46 @@ class GameBot(discord.Client):
         )
 
     async def announce_when_ready(self, interaction: discord.Interaction, server: Server) -> None:
-        """Waits for the game to come up, then pings the person who asked."""
+        """Waits until the game has finished loading, then pings the person who asked."""
+        me = self.watching[server.name] = object()
         began = time.monotonic()
-        steady = 0
-        text = f"**{server.name}** is still starting. `/servers` shows when it is up."
+        steady = restarting = 0
+        text = f"⚠️ **{server.name}** is still not up after {WATCH_SECONDS // 3600} hours. Ask the admin to check its log."
         while time.monotonic() - began < WATCH_SECONDS:
             await asyncio.sleep(5)
+            if self.watching.get(server.name) is not me:
+                return  # started again in the meantime, and that start has its own watcher
             status = await asyncio.to_thread(self.servers.status_of, server)
-            if status == "running":
-                steady += 1
-                if steady >= 4:  # up for 20 seconds, not crashing in a loop
-                    text = f"🟢 **{server.name}** is up. {where(server)}"
-                    break
-            elif status == "starting":
-                steady = 0
-            elif status in ("stopped", "removed"):
+            steady = steady + 1 if status == "running" else 0
+            if steady >= 2:
+                text = f"🟢 **{server.name}** is up. {where(server)}"
+                break
+            if status in ("stopped", "removed"):
                 text = f"⚫ **{server.name}** is no longer running."
                 break
-            else:
-                steady = 0
+            if status == "restarting":
+                restarting += 1
                 missing = await asyncio.to_thread(self.servers.missing_mods, server)
                 if missing:
                     text = missing_text(server, missing)
                     break
-                if time.monotonic() - began > 120:
+                if restarting >= 12:  # a minute in total
                     text = f"⚠️ **{server.name}** keeps restarting. Ask the admin to check its log."
                     break
-        try:
-            await interaction.followup.send(f"{interaction.user.mention} {text}")
-        except discord.HTTPException as exc:
-            log.warning("Could not post the update for %s: %s", server.name, exc)
+        self.watching.pop(server.name, None)
+        await self.tell(interaction, text, late=time.monotonic() - began > REPLY_SECONDS)
+
+    async def tell(self, interaction: discord.Interaction, text: str, late: bool) -> None:
+        """A reply under the command, or once Discord no longer allows that, a message."""
+        text = f"{interaction.user.mention} {text}"
+        ways = [interaction.channel, interaction.user] if late else [interaction.followup]
+        for way in filter(None, ways):
+            try:
+                await way.send(text)
+                return
+            except discord.HTTPException as exc:
+                log.info("Could not post an update: %s", exc)
+        log.warning("Nobody could be told: %s", text)
 
 
 def where(server: Server) -> str:
@@ -408,7 +420,7 @@ def add_commands(bot: GameBot) -> None:
             if found.running:
                 await answer.edit_original_response(
                     content=f"🟡 Created **{found.name}**. The first start downloads the game, "
-                    "so give it a few minutes. `/settings` changes it later."
+                    "and a big modpack can take 10 to 20 minutes. I will ping you when you can join."
                 )
                 await bot.announce_when_ready(answer, found)
                 return

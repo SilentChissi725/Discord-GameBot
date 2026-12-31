@@ -243,6 +243,49 @@ def test_ready_log(world, client):
     assert s.status_of(made) == "starting"
 
 
+@pytest.fixture
+def sick(client):
+    """An image whose health check fails, like a big modpack that is still loading."""
+    import io
+
+    dockerfile = b"FROM busybox:1\nHEALTHCHECK --interval=1s --retries=1 CMD test -f /tmp/ok\n"
+    client.images.build(fileobj=io.BytesIO(dockerfile), tag="gbtest-sick:1")
+
+
+def wait_for_health(client, name, wanted):
+    for _ in range(40):
+        if client.containers.get(name).attrs["State"]["Health"]["Status"] == wanted:
+            return
+        time.sleep(0.25)
+    raise AssertionError(f"never became {wanted}")
+
+
+def test_unhealthy_while_loading_is_not_ready(world, client, sick):
+    world.path.write_text(CONFIG.replace("busybox:1\n    data: /data\n    port: 42420", "gbtest-sick:1\n    data: /data\n    port: 42420"))
+    s = world()
+    made = s.create("slow", "one", ALICE)
+    wait_for_health(client, "GameBot-one", "unhealthy")
+    assert s.status_of(made) == "starting" and s.find("one").running
+    box = client.containers.get("GameBot-one")
+    box.exec_run("touch /tmp/ok")
+    wait_for_health(client, "GameBot-one", "healthy")
+    assert s.status_of(made) == "starting"  # answers, but the game has not said it is ready
+    box.exec_run(["sh", "-c", "echo game is ready > /proc/1/fd/1"])
+    time.sleep(0.5)
+    assert s.status_of(made) == "running"
+    box.exec_run("busybox rm /tmp/ok")
+    wait_for_health(client, "GameBot-one", "unhealthy")
+    assert s.status_of(made) == "not responding" and s.find("one").running
+
+
+def test_ready_line_is_found_again_after_a_bot_restart(world, client):
+    s = world()
+    made = s.create("slow", "one", ALICE)
+    client.containers.get("GameBot-one").exec_run(["sh", "-c", "echo game is ready > /proc/1/fd/1"])
+    time.sleep(3)
+    assert world().status_of(made) == "running"
+
+
 def test_parallel_creates_never_share_a_port(world, client):
     from concurrent.futures import ThreadPoolExecutor
 
