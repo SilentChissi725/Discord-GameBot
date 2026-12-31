@@ -1314,7 +1314,7 @@ def test_mods_without_folders(world):
 def test_older_servers_get_the_mods_folder(world, client):
     before = SWITCHED.replace("data: {/data: server, /data/Paks/~mods: mods}", "data: {/data: server}")
     before = before.replace("    mods: {folder: mods, files: [.pak, .zip], flat: true}\n", "")
-    assert before.count("mods:") == 1
+    assert "Paks" not in before and "flat: true" not in before
     world.path.write_text(before)
     s = world()
     s.create("flat", "one", ALICE)
