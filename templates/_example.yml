@@ -40,6 +40,7 @@ env:
 
 # ---- Variables that friends fill in --------------------------------------------
 # Up to 5. They become the form in /create and /settings. The name is the variable.
+# Another 5 fit on the second page of /settings. Write "more: true" in those.
 
 options:
   DIFFICULTY:                    # a menu
@@ -56,6 +57,13 @@ options:
 
   SERVER_PASSWORD:
     label: Password to join (optional)
+
+  # A list of mods. Left is what a line may look like, with ( ) around the part the game
+  # wants, and right the variable it goes into. "join" is what comes between them.
+  # MODS:
+  #   label: Mods
+  #   links: {'(?:https://steamcommunity\.com/sharedfiles/filedetails/\?id=)?(\d+)': MODS}
+  #   join: ','
 
 # ---- Extras --------------------------------------------------------------------
 
@@ -81,7 +89,15 @@ options:
 # owner: 1000
 
 # Lets people use /mods, /mod-upload and /mod-remove. The folder is inside "data".
+# Add "unzip: true" if the game wants a folder per mod instead of the .zip.
 # mods: {folder: mods, files: [.zip]}
+
+# The game runs on the ports of its address, instead of on the ones above. Pass them on with
+# {{PORT}}, {{PORT2}} and so on, under "env" or "files".
+# same_ports: true
+
+# What to tell people if the game stops at its start. Left is a pattern for the log.
+# troubles: {'out of date': The mods are too old.}
 
 # Folders to leave out of backups. The game is stopped for a moment during a backup,
 # unless you give commands that pause and resume saving.

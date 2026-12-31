@@ -19,3 +19,6 @@ options:
     label: Seed (optional)
     hint: Only counts for a new world.
     match: '[A-Za-z0-9 _-]{1,40}'
+  SEASON:
+    label: Season
+    choices: {'-': As the calendar, 0: None, 1: Easter, 2: Halloween, 3: Christmas, 4: Valentine, 5: Anniversary, 6: Cherry blossom, 7: Lunar New Year}

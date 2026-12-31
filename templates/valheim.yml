@@ -5,16 +5,24 @@ image: ghcr.io/community-valheim-tools/valheim-server
 data: {/config: config, /opt/valheim: server}
 ports: 2456-2457
 protocols: [udp]
+same_ports: true
 memory: 6g
 cpus: 3
 ready_log: Game server connected
-mods: {folder: config/bepinex/plugins, files: [.dll]}
+mods:
+  folder: config/bepinex/plugins
+  files: [.dll, .zip]
+  unzip: true
+  thunderstore: MODS                          # the bot downloads the mods on that list
+  leave_out: [denikson-BepInExPack_Valheim]   # the image brings its own
 backup: {skip: [server]}     # the game itself; it is downloaded again if it is missing
 env:
   SERVER_NAME: '{{NAME}}'
   WORLD_NAME: '{{NAME}}'
+  SERVER_PORT: '{{PORT}}'
   SERVER_PUBLIC: false       # the public list would show your own IP address
-  SERVER_ARGS: -preset {{PRESET}}
+  SERVER_ARGS: '-preset {{PRESET}}[[ -modifier resources {{RESOURCES}}]][[ -modifier deathpenalty {{DEATH}}]][[ -modifier raids {{RAIDS}}]][[ -modifier portals {{PORTALS}}]]'
+  BEPINEX: '{{MOD_LOADER}}'     # also when there are no mods yet, so that uploads just work
   BACKUPS: false             # the bot makes them
   PUID: 99
   PGID: 100
@@ -34,11 +42,34 @@ options:
       hardcore: Hardcore
       immersive: Immersive (no map, no portals)
       hammer: Hammer (free building)
-  BEPINEX:
-    label: Mods
-    hint: Upload them with /mod-upload. Most mods are needed by every player too.
-    choices: {false: 'No mods', true: Mods (BepInEx)}
+  MODS:
+    label: Mods (optional)
+    hint: Links from thunderstore.io. What they need comes along. Players need most mods as well.
+    links:
+      'https://(?:valheim\.)?thunderstore\.io/(?:c/valheim/p|package)/(\w+/\w+)(?:/(?:v/)?(\d+\.\d+\.\d+))?/?': MODS
+      '(\w+-\w+(?:-\d+\.\d+\.\d+)?)': MODS
   ADMINLIST_IDS:
     label: Your SteamID, to be admin (optional)
     hint: 17 numbers. steamid.io shows yours.
     match: '\d{17}'
+  RESOURCES:
+    label: Resources
+    choices: {'-': As the difficulty, muchless: Much less, less: Less, more: More, muchmore: Much more, most: The most}
+    more: true
+  DEATH:
+    label: What you lose when you die
+    choices: {'-': As the difficulty, casual: Almost nothing, veryeasy: Very little, easy: A little, hard: A lot, hardcore: Everything}
+    more: true
+  RAIDS:
+    label: Raids on your base
+    choices: {'-': As the difficulty, none: None, muchless: Much less often, less: Less often, more: More often, muchmore: Much more often}
+    more: true
+  PORTALS:
+    label: Portals
+    choices: {'-': As the difficulty, casual: Take everything along, hard: Not during boss fights, veryhard: None}
+    more: true
+  MOD_LOADER:
+    label: Mod loader (BepInEx)
+    hint: Turn it off if the server does not start after an update of the game.
+    choices: {true: 'On', false: 'Off'}
+    more: true

@@ -3,18 +3,19 @@ image: factoriotools/factorio:stable
 data: /factorio
 port: 34197
 protocols: [udp]
+same_ports: true
 memory: 4g
 cpus: 2
 ready_log: changing state from(CreatingGame) to(InGame)
 mods: {folder: mods, files: [.zip]}
-env: {PUID: 99, PGID: 100}
+env: {PORT: '{{PORT}}', PUID: 99, PGID: 100}
 files:
   /factorio/config/server-settings.json: |
     {
       "name": "{{NAME}}",
       "description": "",
       "tags": [],
-      "max_players": 0,
+      "max_players": {{MAX_PLAYERS}},
       "visibility": {"public": false, "lan": false},
       "username": "",
       "password": "",
@@ -57,3 +58,4 @@ options:
     label: Your Factorio username
     hint: Makes you admin in the game.
     match: '[A-Za-z0-9_.-]{1,60}'
+  MAX_PLAYERS: {label: 'Most players at once, 0 for no limit', default: 0, match: '\d{1,3}'}

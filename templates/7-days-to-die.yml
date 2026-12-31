@@ -8,6 +8,7 @@ data:
   /serverdata/serverfiles: server
   /serverdata/serverfiles/User: world
 ports: [26900/tcp, 26900/udp, 26901/udp, 26902/udp]
+same_ports: true
 memory: 12g
 cpus: 4
 ready_log: StartGame done
@@ -17,6 +18,10 @@ before_stop:
   - >-
     timeout 70 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081 || exit 1; sleep 1; echo saveworld >&3; sleep 3; echo shutdown >&3;
     while pidof 7DaysToDieServer.x86_64 > /dev/null; do sleep 1; done'
+mods: {folder: world/Mods, files: [.zip], unzip: ModInfo.xml}
+troubles:
+  Failed initializing cross platform user: >-
+    Epic refused the server. In `/settings`, turn off **Crossplay and anti-cheat**, or try again later.
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 294420
@@ -30,7 +35,7 @@ files:
     <ServerSettings>
       <property name="ServerName" value="{{NAME}}"/>
       <property name="ServerPassword" value="{{PASSWORD}}"/>
-      <property name="ServerPort" value="26900"/>
+      <property name="ServerPort" value="{{PORT}}"/>
       <property name="ServerVisibility" value="0"/>
       <property name="ServerDisabledNetworkProtocols" value="SteamNetworking"/>
       <property name="ServerMaxPlayerCount" value="{{MAX_PLAYERS}}"/>
@@ -40,10 +45,13 @@ files:
       <property name="TelnetPassword" value=""/>
       <property name="UserDataFolder" value="/serverdata/serverfiles/User"/>
       <property name="GameWorld" value="{{GAME_WORLD}}"/>
-      <property name="WorldGenSeed" value="{{NAME}}"/>
-      <property name="WorldGenSize" value="6144"/>
+      <property name="WorldGenSeed" value="{{SEED|NAME}}"/>
       <property name="GameName" value="{{NAME}}"/>
-      <property name="GameDifficulty" value="{{DIFFICULTY}}"/>
+      [[<property name="SandboxCode" value="{{SANDBOX_CODE}}"/>]]
+      <property name="PlayerKillingMode" value="{{PLAYER_KILLING}}"/>
+      <property name="WorldGenSize" value="{{WORLD_SIZE}}"/>
+      <property name="LandClaimCount" value="{{LAND_CLAIMS}}"/>
+      <property name="MaxSpawnedZombies" value="{{MAX_ZOMBIES}}"/>
     </ServerSettings>
 options:
   PASSWORD: {label: Password to join (optional), match: '[A-Za-z0-9_.!-]{1,50}'}
@@ -51,14 +59,34 @@ options:
     label: World
     hint: Another choice later starts another world.
     choices: {Navezgane: Navezgane (made by hand), RWG: Random world (takes longer to make)}
-  DIFFICULTY:
-    label: Difficulty
-    choices: {0: Scavenger (easiest), 1: Adventurer, 2: Nomad, 3: Warrior, 4: Survivalist, 5: Insane}
-    default: 1
-  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  SANDBOX_CODE:
+    label: Sandbox code (optional)
+    hint: 'Difficulty, loot, blood moons and so on. Copy it in the game: New Game, Sandbox Options.'
+    match: '[A-Za-z0-9]{1,1000}'
+  PLAYER_KILLING:
+    label: Players can hurt each other
+    choices: {0: 'No', 1: 'Only friends', 2: 'Only strangers', 3: 'Yes, everyone'}
   EPIC:
     label: Crossplay and anti-cheat
     hint: Both need Epic, which sometimes refuses servers. Then the game does not start.
     choices:
       -crossplatform=None -serverplatforms=Steam,LAN -EACEnabled=false -ServerAllowCrossplay=false: 'Off (only for players on Steam)'
       -EACEnabled=true -ServerAllowCrossplay=true: 'On'
+  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?', more: true}
+  WORLD_SIZE:
+    label: Size of a random world
+    hint: Bigger ones take longer to make. Another choice later starts another world.
+    choices: {6144: 6 km, 8192: 8 km, 10240: 10 km}
+    more: true
+  SEED:
+    label: Seed of a random world (optional)
+    hint: Another seed later starts another world.
+    match: '[A-Za-z0-9_-]{1,30}'
+    more: true
+  LAND_CLAIMS: {label: Land claims per player, default: 5, match: '[1-9]\d?', more: true}
+  MAX_ZOMBIES:
+    label: Most zombies at once
+    hint: 64 is normal. More of them need a faster processor.
+    default: 64
+    match: '[1-9]\d{1,2}'
+    more: true

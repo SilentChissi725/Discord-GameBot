@@ -2,12 +2,15 @@
 GitHub runs it on request (.github/workflows/games.yml):  python boot_game.py valheim
 """
 
+import io
 import json
 import os
 import re
 import socket
 import sys
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
 
 import docker
@@ -26,6 +29,15 @@ ANSWERS = {
     "ADMINLIST_IDS": "76561197960287930",
     "BEPINEX": "true",
 }
+LINKS = {  # real mods; only for looking at whether they arrive
+    "conan-exiles": ("WS_CONTENT", "https://steamcommunity.com/sharedfiles/filedetails/?id=3725018456", "3725018456"),
+    "project-zomboid": ("WORKSHOP_IDS", "https://steamcommunity.com/sharedfiles/filedetails/?id=3171167894&searchtext=", "damnlib"),
+    "valheim": ("MODS", "https://thunderstore.io/c/valheim/p/ValheimModding/Jotunn/", "Loading [Jotunn"),
+    "vintage-story": ("VS_MODS", "https://mods.vintagestory.at/carryon", "carryon"),
+    "space-engineers": ("MODS", "https://steamcommunity.com/sharedfiles/filedetails/?id=514062285", "514062285"),
+}
+MODINFO = """<?xml version="1.0" encoding="UTF-8"?>
+<xml><Name value="CiTestMod"/><DisplayName value="Test"/><Version value="1.0.0"/><Description value="x"/><Author value="x"/></xml>"""
 MINUTES = int(os.environ.get("MINUTES", "60"))
 
 
@@ -73,12 +85,53 @@ def ask_steam(port: int) -> str:
             return f"no answer ({exc})"
 
 
+def zipped(files: dict[str, str]) -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return data.getvalue()
+
+
+def fetch(url: str, data: bytes | None = None) -> bytes:
+    asked = urllib.request.Request(url, data, {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) GameBot test"})
+    with urllib.request.urlopen(asked, timeout=60) as page:
+        return page.read()
+
+
+def fresh_mod() -> str:
+    """A small mod that was updated lately, because games refuse old ones."""
+    ids = [3821222449, 3729620808, 3720763208, 3735756045, 3721246584, 3734199233, 3721764383, 3721054666, 3725018456]
+    asked = "&".join([f"itemcount={len(ids)}", *(f"publishedfileids[{n}]={i}" for n, i in enumerate(ids))])
+    found = json.loads(fetch("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", asked.encode()))
+    details = [d for d in found["response"]["publishedfiledetails"] if d.get("result") == 1]
+    details = [d for d in details if d.get("consumer_app_id") == 440900 and int(d["file_size"]) < 100_000_000]
+    for d in details:
+        say(d["publishedfileid"], d["title"], d["file_size"], time.strftime("%Y-%m-%d", time.gmtime(d["time_updated"])))
+    best = max(details, key=lambda d: d["time_updated"])
+    say("Mod to try:", best["publishedfileid"], best["title"], best["file_size"], "bytes, updated", time.ctime(best["time_updated"]))
+    return best["publishedfileid"]
+
+
+def upload(servers, key: str) -> str | None:
+    """Sends a mod through the bot and returns what the game should say about it."""
+    if key == "7-days-to-die":
+        pack = zipped({"Some pack/CiTestMod/ModInfo.xml": MODINFO, "Some pack/CiTestMod/Config/items.xml": "<configs/>"})
+        say("Uploaded:", servers.save_mod("ci-test", 1, True, "pack.zip", pack))
+        return "Loaded Mod: CiTestMod"
+    return None
+
+
 def wait(servers, client, minutes: int) -> bool:
     deadline, shown = time.time() + minutes * 60, 0.0
     while time.time() < deadline:
         server = servers.find("ci-test")
         container = client.containers.get("GameBot-ci-test")
         if server.status == "running":
+            time.sleep(5)
+            if servers.finish_first_start(server):
+                say("Second start, now that there is a world")
+                continue
             return True
         if container.attrs["RestartCount"] > 3 or not server.running:
             say("It keeps stopping:", server.status, container.attrs["State"])
@@ -106,20 +159,27 @@ def main() -> None:
     folder = Path(os.environ.get("GAMES", "/tmp/games"))
     folder.mkdir(parents=True, exist_ok=True)
     config = folder.parent / "config.yml"
-    config.write_text("port_pools: {}\n")
+    config.write_text("port_pools: {vintagestory: {1: test}}\n")
     client = docker.from_env()
     config_file = mod.ConfigFile(config)
     template = config_file.get().templates[key]
-    ports = ",".join(str(p) for p, _ in template.ports)
-    if ports:
-        config.write_text(f'port_pools: {{all: {{"{ports}": "test"}}}}\n')
+    ports = os.environ.get("ADDRESS") or ",".join(str(p) for p, _ in template.ports)
+    if template.ports:
+        config.write_text(f'port_pools: {{all: {{"{ports}": "test"}}, vintagestory: {{"{ports}": "test"}}}}\n')
     servers = mod.Servers(client, mod.ConfigFile(config), folder, str(folder))
     raw = {o.key: ANSWERS[o.key] for o in template.options if o.key in ANSWERS}
+    expected = None
+    if key in LINKS:
+        raw[LINKS[key][0]], expected = LINKS[key][1:]
+        if key == "conan-exiles" and not os.environ.get("OLD_MOD"):
+            expected = raw["WS_CONTENT"] = fresh_mod()
     began = time.time()
     made = servers.create(key, "ci-test", 1, raw=raw)
     say(f"Created {made.name} at {made.address!r}, image {client.images.get(template.image).attrs['Size'] // 10**6} MB")
     ready = wait(servers, client, MINUTES)
     container = client.containers.get("GameBot-ci-test")
+    if not ready:
+        say("What the bot tells people:", servers.trouble(servers.find("ci-test")))
     say("READY after" if ready else "NOT READY after", int(time.time() - began), "seconds")
     print("\n".join(lines(container, 400)))
     problems = [] if ready else ["never ready"]
@@ -128,9 +188,10 @@ def main() -> None:
         container.reload()
         open_ports = listening(container)
         say("Listening:", {k: sorted(p for p in v if p < 32768 or p > 60999) for k, v in open_ports.items()})
-        for port, protocols in template.ports:
+        inside = servers._inside_ports(template, mod.parse_ports(ports)[: len(template.ports)]) if template.ports else ()
+        for port, (usual, protocols) in zip(inside, template.ports, strict=True):
             for proto in protocols:
-                if port not in open_ports[proto] and (key, port) not in UNUSED:
+                if port not in open_ports[proto] and (key, usual) not in UNUSED:
                     problems.append(f"nothing listens on {port}/{proto}")
             say(f"Steam question on {port}:", ask_steam(port))
         stats = container.stats(stream=False)["memory_stats"]
@@ -159,8 +220,19 @@ def main() -> None:
     os.system(f"echo Files with the password:; grep -rIl secret-12345 {root} | head")
     os.system(f"ls {root}/server/Content/CustomWorlds {root}/server/serverconfig.xml 2>/dev/null")
 
+    for look in ("server/serverconfig.xml", "world/ci-test/worldconfig.json", "world/Server/gamebot.ini",
+                 "world/Server/gamebot_SandboxVars.lua", "world/Saves/ci-test/Sandbox_config.sbc", "serverconfig.json",
+                 "world/ServerConfig.json", "world/Config/LinuxServer/ServerSettings.ini"):
+        if (root / look).is_file():
+            print(f"=== {look}\n{(root / look).read_text('utf-8', 'replace')[:30000]}")
+    if key == "project-zomboid" and ready:
+        print(container.client.containers.run(template.image, ["-c", "ls /home/steam/pz-dedicated/media/lua/shared/Sandbox"], entrypoint="bash", remove=True).decode())
+
     if ready:
-        changed = {**json.loads(servers.find("ci-test").values), **({"PASSWORD": "other-67890"} if "PASSWORD" in raw else {})}
+        changed = {"PASSWORD": "other-67890"} if "PASSWORD" in raw else {}
+        changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key != "MOD_LOADER"}
+        say("Changing:", changed)
+        expected = upload(servers, key) or expected
         servers.configure("ci-test", 1, False, changed)
         show_files(servers, template)
         began = time.time()
@@ -172,6 +244,16 @@ def main() -> None:
         print("\n".join(lines(client.containers.get("GameBot-ci-test"), 60)))
         time.sleep(15)
         show_files(servers, template)
+        if expected:
+            text = client.containers.get("GameBot-ci-test").logs().decode("utf-8", "replace")
+            for log in root.rglob("*.log"):  # some games only write there
+                text += log.read_text("utf-8", "replace")
+            seen = [x.strip()[:220] for x in text.splitlines() if expected in x]
+            say(f"What the game says about the mod ({len(seen)} lines):\n" + "\n".join(seen[-12:]))
+            if not seen:
+                problems.append("the mod did not arrive")
+            os.system(f"cat {root}/server/ConanSandbox/Mods/modlist.txt 2>/dev/null; grep -A8 '<Mods' -r {root}/world/Saves/ci-test/Sandbox_config.sbc 2>/dev/null; find {root} -path '*content*{expected}*' -maxdepth 9 | head -8")
+            say("Mods:", servers.mods("ci-test") if template.mods else "on the form")
         servers.stop("ci-test")
     say("PROBLEMS:", problems or "none")
     sys.exit(bool(problems))

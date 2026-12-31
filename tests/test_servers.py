@@ -2,12 +2,16 @@
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
 import sys
 import time
+import urllib.error
+import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs
 from xml.etree import ElementTree
 
 import docker
@@ -617,7 +621,7 @@ def test_built_in_games_can_be_changed_and_hidden():
     cfg = parse_config(POOLS + "templates: {vintage-story: false, minecraft: {memory: 9g, env: {MEMORY: 8G}}}")
     assert "vintage-story" not in cfg.templates
     t = cfg.templates["minecraft"]
-    assert (t.memory, t.env["MEMORY"], t.env["UID"], len(t.options)) == ("9g", "8G", "99", 5)
+    assert (t.memory, t.env["MEMORY"], t.env["UID"], len(t.options)) == ("9g", "8G", "99", 9)
     assert "minecraft" not in parse_config("port_pools: {vintagestory: {2: b}}").templates
 
 
@@ -637,7 +641,7 @@ def test_games_from_files():
     assert cfg.problems == {} and "vintage-story" not in cfg.templates
     assert cfg.pools[cfg.templates["my-game"].port_pool] == {(1,): "a", (2,): "b"}  # every port
     m = cfg.templates["minecraft"]
-    assert (m.memory, m.env["MEMORY"], m.port_pool, len(m.options)) == ("9g", "8G", "minecraft", 5)
+    assert (m.memory, m.env["MEMORY"], m.port_pool, len(m.options)) == ("9g", "8G", "minecraft", 9)
     cfg = parse_config(POOLS, {"ports": {"7": "z"}}, files)
     assert cfg.pools[cfg.templates["my-game"].port_pool] == {(7,): "z"}
     # A pool with the name of the game is used by itself.
@@ -916,7 +920,8 @@ def test_shipped_config_is_valid():
     assert cfg.share_ports is True and cfg.mod_uploads == "admins"
     assert (cfg.backup_hours, cfg.backup_keep) == (24, 3)
     for t in cfg.templates.values():
-        assert len(t.options) <= 5
+        assert max(sum(o.more is page for o in t.options) for page in (False, True)) <= 5
+        assert all(len(k) <= 100 and len(v) <= 100 for o in t.options for k, v in o.choices.items())
         for o in t.options:
             assert len(o.label) <= 45 and len(o.hint) <= 100, o
 
@@ -925,16 +930,22 @@ def test_shipped_config_is_valid():
 def test_built_in_settings_files_are_valid(key):
     t = parse_config(POOLS).templates[key]
     for password in ("", "a-Password_1"):
-        values = {o.key: o.default or password for o in t.options}
+        values = {o.key: (o.default if o.default != "-" else "-") or ("123456" if o.links and password else password) for o in t.options}
+        answers = Servers._answers(t, "my-world", values, tuple(p for p, _ in t.ports))
+        for _, _, put, late in t.edits:
+            made = game_files.new_text("a.xml", put, answers)
+            assert "{{" not in made
+            if late:
+                ElementTree.fromstring(made)
         for path, text in t.files.items():
-            made = game_files.new_text(path, text, {"NAME": "my-world", **values})
+            made = game_files.new_text(path, text, answers)
             assert "{{" not in made and "[[" not in made
             if path.endswith(".json"):
                 json.loads(made)
             elif made.startswith("<"):
                 ElementTree.fromstring(made)
         for value in t.env.values():
-            assert "{{" not in game_files.fill_env(value, {"NAME": "my-world", **values})
+            assert "{{" not in game_files.fill_env(value, answers)
     assert not t.ports or t.join_code is None
     if "public list" in str(t):  # strangers see these, so nobody may forget the password
         assert next(o for o in t.options if "PASSWORD" in o.key).required
@@ -1018,6 +1029,310 @@ def test_settings_files_follow_the_form(world, client):
     s.delete("one", ALICE, False)
     kept = next((world.games / "_deleted").iterdir())
     assert (kept / "world/cfg/Game.ini").exists() and not (kept / "server").exists()
+
+
+MODDED = FILES + r"""
+  modded:
+    label: Game with mods
+    image: busybox:1
+    data: {/data: data}
+    ports: 7777-7778,27015
+    same_ports: true
+    memory: 64m
+    env: {ARGS: "-port {{PORT}} -query {{PORT3}}", IDS: ""}
+    mods: {folder: data/sub/Mods, files: [.zip, .dll], unzip: Info.xml}
+    files:
+      /data/cfg.xml: |
+        <c>
+          <Port>{{PORT}}</Port>
+          <Mods>{{#IDS}}<id>{{.}}</id>{{/IDS}}</Mods>
+        </c>
+    edits:
+      /data/worlds/{{NAME}}.sbc:
+        - find: '<Mods\s*/>|<Mods>.*?</Mods>'
+          put: '<Mods>{{#IDS}}<Mod>{{.}}</Mod>{{/IDS}}</Mods>'
+          late: true
+        - {find: '<Size>[^<]*<', put: '<Size>{{SIZE}}<'}
+    troubles: {'mod (\d+) is too old': 'These are too old: {1}.'}
+    options:
+      SIZE: {label: Size, choices: {'-': Whatever, 3: Three, 5: Five}, default: 3, more: true}
+      IDS:
+        label: Mods
+        links: {'(?:https://steam\.example/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': IDS}
+        join: ;
+"""
+
+
+def test_games_run_on_the_ports_of_their_address(world, client):
+    world.path.write_text(MODDED.replace('39571: ""', '39571: "", "39580-39582": row, "39590-39591,39599": mixed, "39600,39602,39604": loose'))
+    s = world()
+
+    def seen(name):
+        c = client.containers.get(f"GameBot-{name}")
+        inside = sorted((k.split("/")[0] for k in c.attrs["HostConfig"]["PortBindings"]), key=int)
+        return inside, env_of(client, f"GameBot-{name}")["ARGS"]
+
+    assert s.create("modded", "one", ALICE, port="39580").address == "row"
+    assert seen("one") == (["39580", "39581", "39582"], "-port 39580 -query 39582")
+    assert "<Port>39580</Port>" in (world.games / "one/data/cfg.xml").read_text()
+    s.create("modded", "two", ALICE, port="39590")
+    assert seen("two") == (["39590", "39591", "39599"], "-port 39590 -query 39599")
+    # The game uses "the next port", which this address does not have. So it keeps its own.
+    s.create("modded", "three", ALICE, port="39600")
+    assert seen("three") == (["7777", "7778", "27015"], "-port 7777 -query 27015")
+
+
+def test_a_server_from_before_moves_to_the_ports_of_its_address(world, client):
+    world.path.write_text(MODDED.replace("same_ports: true", "same_ports: false").replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE, port="39580")
+    cfg = world.games / "one/data/cfg.xml"
+    assert "<Port>7777</Port>" in cfg.read_text()
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row') + "\n")
+    s.configure("one", ALICE, False, {"IDS": ""})
+    assert "<Port>39580</Port>" in cfg.read_text()
+
+
+def test_mod_lists_from_the_workshop(world, client):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    links = "https://steam.example/?id=111111&searchtext=a b".replace(" b", "") + "\nhttps://steam.example/?x=1&id=222222 333333"
+    s.create("modded", "one", ALICE, raw={"IDS": links})
+    assert env_of(client, "GameBot-one")["IDS"] == "111111;222222;333333"
+    cfg, sbc = world.games / "one/data/cfg.xml", world.games / "one/data/worlds/one.sbc"
+    assert "<Mods><id>111111</id><id>222222</id><id>333333</id></Mods>" in cfg.read_text()
+    assert not sbc.exists()  # the game makes it when it stops for the first time
+    began = client.containers.get("GameBot-one").attrs["State"]["StartedAt"]
+    assert s.finish_first_start(s.find("one"))
+    assert client.containers.get("GameBot-one").attrs["State"]["StartedAt"] != began
+    sbc.parent.mkdir()
+    sbc.write_text("<w>\n<Mods />\n<Name>x</Name><Size>9</Size></w>")
+    assert s.finish_first_start(s.find("one"))  # the world is there now, so it starts once more
+    assert "<Mods><Mod>111111</Mod><Mod>222222</Mod><Mod>333333</Mod></Mods>\n<Name>x" in sbc.read_text()
+    assert "<Size>9<" in sbc.read_text()  # nobody changed that answer
+    sbc.write_text(sbc.read_text().replace("<Mod>1", "<Mod a='b'>1"))  # the game has its own way to write it
+    assert not s.finish_first_start(s.find("one")) and s.find("one").running
+    s.configure("one", ALICE, False, {"SIZE": "5"})
+    assert "<Size>5<" in sbc.read_text() and "<Mod a='b'>1" in sbc.read_text()
+    s.configure("one", ALICE, False, {"IDS": ""})
+    assert "<Mods></Mods>" in sbc.read_text() and "<Mods></Mods>" in cfg.read_text()
+    sbc.write_text("<w><Mods>\n<Mod>by hand</Mod>\n</Mods></w>")
+    s.restart("one")
+    assert "by hand" in sbc.read_text()  # nothing on the form, so the admin's own list stays
+    sbc.unlink()
+    sbc.symlink_to("/etc/hostname")
+    s.configure("one", ALICE, False, {"IDS": "444444"})
+    assert sbc.is_symlink() and s.find("one").running
+    with pytest.raises(BotError, match="recognise"):
+        s.configure("one", ALICE, False, {"IDS": "https://evil.example/?id=111111"})
+
+
+def test_what_the_log_says_about_a_failed_start(world, client):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    one = s.create("modded", "one", ALICE)
+    assert s.trouble(one) is None
+    client.containers.get("GameBot-one").exec_run(["sh", "-c", "echo mod 12 is too old > /proc/1/fd/1; echo mod 7 is too old > /proc/1/fd/1"])
+    time.sleep(1)
+    assert s.trouble(one) == "These are too old: 12, 7."
+
+
+def test_new_questions_do_not_undo_what_the_admin_did(world, client):
+    """A game file can get more options in an update of the bot."""
+    old = FILES.replace("        Players={{PLAYERS}}\n", "").replace("      PLAYERS: {label: Players, default: 8}\n", "")
+    world.path.write_text(old)
+    s = world()
+    s.create("configured", "one", ALICE)
+    ini = world.games / "one/world/cfg/Game.ini"
+    ini.write_text(ini.read_text() + "Players=40\n")
+    world.path.write_text(FILES)
+    s.configure("one", ALICE, False, {"PASSWORD": "x"})
+    assert "Players=40\n" in ini.read_text() and "PLAYERS" not in json.loads(s.find("one").values)
+    s.configure("one", ALICE, False, {"PLAYERS": "9"})
+    assert "Players=9\n" in ini.read_text()
+
+
+def test_second_page_of_the_form():
+    options = "options: {" + ", ".join(f"A{n}: {{more: {str(n > 5).lower()}}}" for n in range(1, 11)) + "}"
+    cfg = parse_config(POOLS, None, {"g.yml": GAME + options})
+    assert [o.more for o in cfg.templates["g"].options] == [False] * 5 + [True] * 5
+    for wrong, why in (
+        (options.replace("A5: {more: false}", "A5: {more: true}"), "5 options at most"),
+        (options.replace("A5: {more: false}", "A5: {}").replace("true", "false"), "5 options at most"),
+        ("options: {A: {more: true, required: true}}", "cannot be required"),
+    ):
+        assert why in parse_config(POOLS, None, {"g.yml": GAME + wrong}).problems["g.yml"]
+
+
+def test_choice_that_stands_for_nothing():
+    t = parse_config(POOLS).templates["valheim"]
+    values = t.clean({"SERVER_PASS": "secret", "RAIDS": "none"})
+    args = game_files.fill_env(t.env["SERVER_ARGS"], Servers._answers(t, "one", values, (2456, 2457)))
+    assert args == "-preset normal -modifier raids none"
+    core = parse_config(POOLS).templates["core-keeper"]
+    season = next(o for o in core.options if o.key == "SEASON")
+    assert season.env("-") == {} and season.env("3") == {"SEASON": "3"}
+
+
+def test_settings_in_a_token():
+    t = parse_config(POOLS).templates["vintage-story"]
+    for seed, world in (("", {}), ("42", {"Seed": "42"})):
+        values = t.clean({"SEED": seed, "PVP": "false"})
+        token = game_files.fill_env(t.env["VS_CONFIG_TOKEN"], Servers._answers(t, "one", values, (1,)))
+        found = json.loads(base64.urlsafe_b64decode(token.removeprefix("v2.") + "=="))
+        assert found["world"] == world and found["server"] == {"AllowPvP": False}
+
+
+class Page(io.BytesIO):
+    status = 200
+
+
+def test_zomboid_mod_names_are_looked_up(monkeypatch):
+    about = {
+        "111111": "[h1]Cool[/h1]\r\nWorkshop ID: 111111\r\nMod ID: cool\r\nMod ID: cool_extra",
+        "222222": "[b]Mod ID:[/b] Other Mod",
+        "333333": "no name here",
+    }
+
+    def answer(url, data, timeout):
+        items = [v for k, (v,) in parse_qs(data.decode()).items() if k.startswith("publishedfileids")]
+        found = [{"publishedfileid": i, "description": about[i]} for i in items]
+        return Page(json.dumps({"response": {"publishedfiledetails": found}}).encode())
+
+    monkeypatch.setattr("steam.urllib.request.urlopen", answer)
+    t = parse_config(POOLS).templates["project-zomboid"]
+    first = t.clean({"ADMINPASSWORD": "secret", "WORKSHOP_IDS": "111111\n333333"})
+    first = Servers._with_mod_names(t, first, {})
+    assert first["MOD_IDS"] == r"\cool;\cool_extra"
+    first["MOD_IDS"] = r"\cool;\by_hand"  # somebody corrects it
+    second = Servers._with_mod_names(t, {**first, "WORKSHOP_IDS": "111111\n222222"}, first)
+    assert second["MOD_IDS"] == r"\cool;\by_hand;\Other Mod"
+    third = Servers._with_mod_names(t, {**second, "WORKSHOP_IDS": "222222"}, second)
+    assert third["MOD_IDS"] == r"\by_hand;\Other Mod"
+
+    def silent(*_, **__):
+        raise OSError("offline")
+
+    monkeypatch.setattr("steam.urllib.request.urlopen", silent)
+    assert Servers._with_mod_names(t, {**third, "WORKSHOP_IDS": "111111"}, third)["MOD_IDS"] == third["MOD_IDS"]
+
+
+THUNDER = CONFIG + r"""
+  linked:
+    label: Game with links
+    image: busybox:1
+    data: /data
+    port: 7777
+    port_pool: small
+    memory: 64m
+    mods: {folder: plugins, files: [.dll, .zip], unzip: true, thunderstore: MODS, leave_out: [base-Loader]}
+    options:
+      MODS: {label: Mods, links: {'https://thunderstore\.io/p/(\w+/\w+)(?:/(\d+\.\d+\.\d+))?/?': MODS}}
+"""
+
+
+def test_mods_from_thunderstore(world, monkeypatch):
+    shop = {"a/One": ("1.0.0", ["base-Loader-5.0.0", "b-Two-0.9.0"]), "b/Two": ("2.0.0", ["a-One-1.0.0"]), "c/Big": ("1.0.0", [])}
+    downloads = []
+
+    def answer(request, timeout):
+        assert request.full_url.startswith("https://thunderstore.io/")
+        path = request.full_url.split("/package/")[1].strip("/").split("/")
+        if path[0] == "download":
+            downloads.append("-".join(path[1:]))
+            return Page(zipped({"manifest.json": "{}", f"plugins/{path[2]}.dll": path[3]}))
+        if "/".join(path[:2]) not in shop:
+            raise urllib.error.HTTPError(request.full_url, 404, "", {}, None)
+        version, needs = shop["/".join(path[:2])]
+        version = path[2] if len(path) > 2 else version
+        link = f"https://thunderstore.io/package/download/{path[0]}/{path[1]}/{version}/"
+        found = {"version_number": version, "download_url": link, "dependencies": needs}
+        return Page(json.dumps(found if len(path) > 2 else {"latest": found}).encode())
+
+    monkeypatch.setattr("thunderstore.urllib.request.urlopen", answer)
+    world.path.write_text(THUNDER)
+    s = world()
+    s.create("linked", "one", ALICE, raw={"MODS": "https://thunderstore.io/p/a/One/"})
+    top = world.games / "one/plugins"
+    assert s.mods("one") == ["a-One", "b-Two"] and (top / "b-Two/plugins/Two.dll").read_text() == "2.0.0"
+    s.save_mod("one", ALICE, True, "mine.dll", b"MZ")
+    s.configure("one", ALICE, False, {"MODS": "https://thunderstore.io/p/c/Big/\nhttps://thunderstore.io/p/b/Two/2.0.0"})
+    assert s.mods("one") == ["a-One", "b-Two", "c-Big", "mine.dll"]
+    assert downloads == ["a-One-1.0.0", "b-Two-2.0.0", "c-Big-1.0.0"]  # only what was missing
+    s.configure("one", ALICE, False, {"MODS": "https://thunderstore.io/p/c/Big/1.2.3"})
+    assert s.mods("one") == ["c-Big", "mine.dll"] and (top / "c-Big/plugins/Big.dll").read_text() == "1.2.3"
+    with pytest.raises(BotError, match="not on Thunderstore"):
+        s.configure("one", ALICE, False, {"MODS": "https://thunderstore.io/p/x/Gone/"})
+    assert s.mods("one") == ["c-Big", "mine.dll"] and s.find("one").running
+    s.configure("one", ALICE, False, {"MODS": ""})
+    assert s.mods("one") == ["mine.dll"]
+    with pytest.raises(BotError, match="not on Thunderstore"):
+        s.create("linked", "two", ALICE, raw={"MODS": "https://thunderstore.io/p/x/Gone/"})
+    assert not (world.games / "two").exists()
+
+
+def zipped(files, link=None):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+        if link:
+            info = zipfile.ZipInfo(link)
+            info.external_attr = 0o120777 << 16
+            z.writestr(info, "/etc/passwd")
+    return data.getvalue()
+
+
+def test_zipped_mods_are_unpacked(world):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    top = world.games / "one/data/sub/Mods"
+    pack = {"Pack 1.2/A/Info.xml": "a", "Pack 1.2/A/Config/x.xml": "x", "Pack 1.2/A/deep/Info.xml": "", "Pack 1.2/B/info.XML": "b", "Pack 1.2/readme.txt": ""}
+    assert s.save_mod("one", ALICE, True, "pack.zip", zipped(pack)) == "A, B"
+    assert (top / "A/Config/x.xml").read_text() == "x" and (top / "A/deep/Info.xml").exists()
+    assert not list(top.rglob("readme.txt")) and (top / "A/Config/x.xml").stat().st_uid == 99
+    assert s.save_mod("one", ALICE, True, "Solo.zip", zipped({"Info.xml": "1", "old.txt": ""})) == "Solo"
+    assert s.save_mod("one", ALICE, True, "Solo.zip", zipped({"Info.xml": "2"})) == "Solo"  # a new version
+    assert not (top / "Solo/old.txt").exists() and (top / "Solo/Info.xml").read_text() == "2"
+    assert s.save_mod("one", ALICE, True, "code.dll", b"MZ..") == "code.dll"
+    assert s.mods("one") == ["A", "B", "code.dll", "Solo"]
+    s.remove_mod("one", ALICE, True, "A")
+    s.remove_mod("one", ALICE, True, "code.dll")
+    assert s.mods("one") == ["B", "Solo"] and not (top / "A").exists()
+
+
+@pytest.mark.parametrize(
+    "content,why",
+    [
+        (zipped({"x.txt": ""}), "no `Info.xml`"),
+        (zipped({"../Info.xml": ""}), "not allowed"),
+        (zipped({"/etc/Info.xml": ""}), "not allowed"),
+        (zipped({"a/..\\..\\Info.xml": ""}), "not allowed"),
+        (zipped({"a/Info.xml": ""}, link="a/link"), "not allowed"),
+        (b"PK but not really", "damaged"),
+        (b"MZ", "not a mod file"),
+    ],
+)
+def test_bad_zips_change_nothing(world, content, why):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    with pytest.raises(BotError, match=why):
+        s.save_mod("one", ALICE, True, "m.zip", content)
+    assert s.mods("one") == []
+
+
+def test_zips_never_leave_the_server(world, tmp_path):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    outside = tmp_path / "outside"
+    (outside / "Mods").mkdir(parents=True)
+    (world.games / "one/data/sub").symlink_to(outside)
+    with pytest.raises(BotError, match="not usable"):
+        s.save_mod("one", ALICE, True, "m.zip", zipped({"Info.xml": ""}))
+    assert not list((outside / "Mods").iterdir())
 
 
 def test_games_are_told_to_save_before_every_stop(world, store):

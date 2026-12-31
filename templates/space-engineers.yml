@@ -11,10 +11,11 @@ data:
   /home/steam/steamcmd: steamcmd
 port: 27016
 protocols: [udp]
+same_ports: true
 memory: 12g
 cpus: 4
 backup: {skip: [server, wine, steamcmd]}   # downloaded or made again if they are missing
-env: {GAME_PORT: 27016, SHUTDOWN_TIMEOUT: 80, PUID: 99, PGID: 100}
+env: {GAME_PORT: '{{PORT}}', SHUTDOWN_TIMEOUT: 80, PUID: 99, PGID: 100}
 files:
   /home/steam/se_config/SpaceEngineers-Dedicated.cfg: |
     <?xml version="1.0"?>
@@ -23,6 +24,12 @@ files:
         <GameMode>{{GAME_MODE}}</GameMode>
         <OnlineMode>PUBLIC</OnlineMode>
         <MaxPlayers>{{MAX_PLAYERS}}</MaxPlayers>
+        <InventorySizeMultiplier>{{INVENTORY}}</InventorySizeMultiplier>
+        <WelderSpeedMultiplier>{{BUILDING}}</WelderSpeedMultiplier>
+        <GrinderSpeedMultiplier>{{BUILDING}}</GrinderSpeedMultiplier>
+        <AssemblerSpeedMultiplier>{{PRODUCTION}}</AssemblerSpeedMultiplier>
+        <RefinerySpeedMultiplier>{{PRODUCTION}}</RefinerySpeedMultiplier>
+        <EnvironmentHostility>{{HOSTILITY}}</EnvironmentHostility>
         <AutoSaveInMinutes>5</AutoSaveInMinutes>
         <EnableSaving>true</EnableSaving>
         <MaxBackupSaves>5</MaxBackupSaves>
@@ -31,7 +38,7 @@ files:
       <PremadeCheckpointPath>Z:\home\steam\se_server\Content\CustomWorlds\{{SCENARIO}}</PremadeCheckpointPath>
       <IP>0.0.0.0</IP>
       <SteamPort>8766</SteamPort>
-      <ServerPort>27016</ServerPort>
+      <ServerPort>{{PORT}}</ServerPort>
       <Administrators>
         [[<unsignedLong>{{ADMIN}}</unsignedLong>]]
       </Administrators>
@@ -48,6 +55,20 @@ files:
       <RemoteApiEnabled>false</RemoteApiEnabled>
       <Plugins />
     </MyConfigDedicated>
+# Once the world exists, these are in the world. "late" is what a new world does not take over
+# from the file above, so the bot adds it after the first start and starts again.
+edits:
+  /home/steam/se_saves/Saves/{{NAME}}/Sandbox_config.sbc:
+    - find: '<Mods\s*/>|<Mods>.*?</Mods>'
+      put: '<Mods>{{#MODS}}<ModItem FriendlyName="{{.}}"><Name>{{.}}.sbm</Name><PublishedFileId>{{.}}</PublishedFileId><PublishedServiceName>Steam</PublishedServiceName></ModItem>{{/MODS}}</Mods>'
+      late: true
+    - {find: '<MaxPlayers>[^<]*<', put: '<MaxPlayers>{{MAX_PLAYERS}}<'}
+    - {find: '<InventorySizeMultiplier>[^<]*<', put: '<InventorySizeMultiplier>{{INVENTORY}}<'}
+    - {find: '<WelderSpeedMultiplier>[^<]*<', put: '<WelderSpeedMultiplier>{{BUILDING}}<'}
+    - {find: '<GrinderSpeedMultiplier>[^<]*<', put: '<GrinderSpeedMultiplier>{{BUILDING}}<'}
+    - {find: '<AssemblerSpeedMultiplier>[^<]*<', put: '<AssemblerSpeedMultiplier>{{PRODUCTION}}<'}
+    - {find: '<RefinerySpeedMultiplier>[^<]*<', put: '<RefinerySpeedMultiplier>{{PRODUCTION}}<'}
+    - {find: '<EnvironmentHostility>[^<]*<', put: '<EnvironmentHostility>{{HOSTILITY}}<'}
 options:
   PASSWORD:
     label: Password to join
@@ -62,8 +83,29 @@ options:
     label: Game mode
     hint: Only counts for a new world.
     choices: {Survival: Survival, Creative: Creative}
-  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  MODS:
+    label: Mods (optional)
+    hint: Paste Steam Workshop links or IDs. Mods that a mod needs come along.
+    links:
+      '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': MODS
   ADMIN:
     label: Your SteamID, to be admin (optional)
     hint: 17 numbers. steamid.io shows yours.
     match: '\d{17}'
+  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?', more: true}
+  INVENTORY:
+    label: Size of inventories
+    choices: {3: 3 times (normal), 1: Realistic, 5: 5 times, 10: 10 times}
+    more: true
+  BUILDING:
+    label: Speed of welding and grinding
+    choices: {2: 2 times (normal), 1: Realistic, 5: 5 times, 10: 10 times}
+    more: true
+  PRODUCTION:
+    label: Speed of assemblers and refineries
+    choices: {3: 3 times (normal), 1: Realistic, 5: 5 times, 10: 10 times}
+    more: true
+  HOSTILITY:
+    label: Meteor showers
+    choices: {SAFE: None, NORMAL: Sometimes, CATACLYSM: Often, CATACLYSM_UNREAL: All the time}
+    more: true
