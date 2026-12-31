@@ -1,5 +1,15 @@
 # Changes
 
+## 0.13.0
+
+- Mods by link: Steam Workshop for Conan Exiles, Project Zomboid and Space Engineers, Thunderstore for Valheim. The mods that a Valheim mod needs come along, and the bot looks up the mod names for Project Zomboid.
+- `/mod-upload` unpacks `.zip` files for 7 Days to Die and Valheim. Uploading a `.dll` for Valheim works now; it was refused before.
+- `/settings` has a second page, **More settings**.
+- 7 Days to Die: a sandbox code instead of a difficulty. The game no longer has that setting, so the menu in 0.12.0 did nothing.
+- Games run on the ports of their address, so one row of ports such as `10001-10003` works for all of them.
+- When a game does not start because of an old mod, or because Epic refuses it, the bot says so and stops it.
+- Vintage Story: game mode, creatures, storms, PvP and seed.
+
 ## 0.12.0
 
 - Nine more games come with the bot: 7 Days to Die, Colony Survival, Conan Exiles, Core Keeper, Factorio, Project Zomboid, RuneScape: Dragonwilds, Space Engineers and Valheim.

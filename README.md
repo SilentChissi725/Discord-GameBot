@@ -72,26 +72,46 @@ These games come with the bot and are updated with it: Minecraft (Paper or Vanil
 
 ### More games
 
-These come with the bot too. Each needs an address in `/setup ports` with at least this many ports. The usual ports are the best choice: some games do not show up in lists, or cannot be joined, on other ones.
+These come with the bot too. Each needs an address in `/setup ports` with at least this many ports. [Addresses](#addresses) explains the easiest way.
 
-| Game | Address to add | Memory limit | Disk | Good to know |
-|---|---|---|---|---|
-| 7 Days to Die | `26900-26902` (TCP and UDP) | 12 GB | 17 GB | For players on Steam. Crossplay and anti-cheat can be turned on in the form |
-| Colony Survival | `27016` (TCP) | 6 GB | 1 GB | In the public list |
-| Conan Exiles | `7777-7778,27015` (UDP) | 16 GB | 5 GB | In the public list. Uses 8 GB even when nobody plays |
-| Core Keeper | none | 6 GB | 1 GB | Friends join with the code that the bot shows. Works for players on Steam |
-| Factorio | `34197` (UDP) | 4 GB | 1 GB | |
-| Project Zomboid | `16261-16262` (UDP) | 11 GB | 8 GB | |
-| RuneScape: Dragonwilds | `7777,8888` (UDP) | 8 GB | 9 GB | In the public list. The form asks for your Player ID, from the game's settings |
-| Space Engineers | `27016` (UDP) | 12 GB | 15 GB | In the public list. The first start takes 10 to 60 minutes. The CPU needs AVX2 |
-| Valheim | `2456-2457` (UDP) | 6 GB | 7 GB | Mods with BepInEx and `/mod-upload` |
+| Game | Ports | Memory limit | Disk | Mods | Good to know |
+|---|---|---|---|---|---|
+| 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
+| Colony Survival | 1, TCP | 6 GB | 1 GB | | In the public list |
+| Conan Exiles | 3, UDP | 16 GB | 5 GB | Workshop links | In the public list. Uses 8 GB even when nobody plays. Mods have to be up to date, or the server does not start |
+| Core Keeper | none | 6 GB | 1 GB | | Friends join with the code that the bot shows. Works for players on Steam |
+| Factorio | 1, UDP | 4 GB | 1 GB | `/mod-upload` | |
+| Project Zomboid | 2, UDP | 11 GB | 8 GB | Workshop links | The bot looks up the names of the mods. You can correct them under **More settings** |
+| RuneScape: Dragonwilds | 2, UDP | 8 GB | 9 GB | | In the public list. The form asks for your Player ID, from the game's settings |
+| Space Engineers | 1, UDP | 12 GB | 15 GB | Workshop links | In the public list. The first start takes 10 to 60 minutes. The CPU needs AVX2 |
+| Valheim | 2, UDP | 6 GB | 7 GB | Thunderstore links, `/mod-upload` | Mods that a mod needs come along |
 
+- `/settings` has a second page, **More settings**, with things like friendly fire, loot and the size of the world.
+- Players need most mods as well. The mod's page says so.
+- To update mods, open `/settings` and save, or use `/restart` for Workshop mods.
 - Games in the public list show your home IP address there, whatever tunnel you use, and the game cannot turn that off. That is why their password is required. Friends join with the address from the bot, not from that list.
 - Disk space is per server, because each has its own copy of the game. `/delete` keeps the world and removes the game.
+
+### Addresses
+
+`/setup ports` is the list of places where servers can run. Rows of three ports are enough for every game here, so this is all you need:
+
+```
+10001-10003 play1.example.com
+10004-10006 play2.example.com
+```
+
+A server keeps its address until it is deleted. Several servers can share one, and then one of them runs at a time. With two addresses, two games can be up at once.
+
+**With playit.gg:** make one tunnel per address, of the type TCP+UDP, with port count 3. playit chooses the public port, such as 29928. Use the same number as the local port, and write `29928-29930` in `/setup ports`. Behind it, write the address exactly as friends have to type it.
+
+The games run on the ports of their address, so that they also tell players the right ones. If an address is a list with gaps and the game needs a row, it uses its own ports instead.
 
 ### Uploads
 
 `mod_uploads` in `config.yml` decides who may upload: `admins` (the default), `owners` or `nobody`. A mod is a program that runs on your machine and can reach your home network, so choose `owners` only if you trust everyone with the role.
+
+For 7 Days to Die and Valheim, upload the `.zip` as you downloaded it. The bot unpacks it.
 
 Discord limits the size of uploads. Put bigger files straight into the server's `mods`, `plugins` or `Mods` folder.
 
@@ -126,7 +146,7 @@ protocols: [udp]
 memory: 6g
 env:                       # "Variables" that are always the same
   PUID: 99
-options:                   # variables that friends fill in, up to 5
+options:                   # variables that friends fill in: 5, and 5 more with "more: true"
   SERVER_NAME:
     label: Server name
     required: true
@@ -143,7 +163,7 @@ To hide it, write `enabled: false`. If the file contains an `image`, it replaces
 
 Changes count for new servers. For an existing one, open `/settings` and submit the form. Keep a game's file for as long as it has servers.
 
-A game that keeps its settings in a file of its own, or that is joined with a code, works too. See `files` and `join_code` in the example file.
+A game that keeps its settings in a file of its own, or that is joined with a code, works too. So does one with a list of Workshop mods. See `files`, `join_code` and `links` in the example file.
 
 ### Straight from Unraid's Apps
 
@@ -190,9 +210,9 @@ The game then needs an address with at least as many ports. Add it in `/setup po
 ```
 
 - They are matched in order: the game's first port gets the first port of the address, and so on. The numbers do not have to be the same.
-- In playit, make one TCP+UDP tunnel for `7777-7779`, with port count 3 and local port 7777. Its ports are always in a row, so use a list only if you forward ports in another way.
+- In playit, make one TCP+UDP tunnel per row. Its ports are always in a row, so use a list only if you forward ports in another way.
 - Games with one port can use these addresses too. The bot picks a shorter one first.
-- Some games tell players which port to use. Those only work if the port in the game, on your machine and on the internet is the same number.
+- Some games tell players which port to use. If yours can run on other ports, write `same_ports: true` and pass on `{{PORT}}`, `{{PORT2}}` and so on. It then runs on the ports of the address.
 
 ### Sharing one port between servers
 

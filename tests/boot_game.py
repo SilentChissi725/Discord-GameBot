@@ -101,12 +101,11 @@ def fetch(url: str, data: bytes | None = None) -> bytes:
 
 def fresh_mod() -> str:
     """A small mod that was updated lately, because games refuse old ones."""
-    ids = [1113901982, 1159180273, 1369743238, 2050780234, 1797359985, 1629644846, 933782986, 890509770, 1444947329]
-    ids += [880454836, 3725018456, 1928978003, 2723987721, 2411388528, 2279131041, 1976970830, 2376449518, 1734383367]
+    ids = [3821222449, 3729620808, 3720763208, 3735756045, 3721246584, 3734199233, 3721764383, 3721054666, 3725018456]
     asked = "&".join([f"itemcount={len(ids)}", *(f"publishedfileids[{n}]={i}" for n, i in enumerate(ids))])
     found = json.loads(fetch("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", asked.encode()))
     details = [d for d in found["response"]["publishedfiledetails"] if d.get("result") == 1]
-    details = [d for d in details if d.get("consumer_app_id") == 440900 and int(d["file_size"]) < 500_000_000]
+    details = [d for d in details if d.get("consumer_app_id") == 440900 and int(d["file_size"]) < 100_000_000]
     for d in details:
         say(d["publishedfileid"], d["title"], d["file_size"], time.strftime("%Y-%m-%d", time.gmtime(d["time_updated"])))
     best = max(details, key=lambda d: d["time_updated"])
