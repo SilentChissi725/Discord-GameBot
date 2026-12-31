@@ -10,7 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterable
 
 import discord
 import docker
@@ -195,6 +195,8 @@ class GameBot(discord.Client):
         me = self.watching[server.name] = object()
         began = time.monotonic()
         steady = restarting = 0
+        starts: set[str] = set()
+        second_start = False
         text = f"⚠️ **{server.name}** is still not up after {WATCH_SECONDS // 3600} hours. Ask the admin to check its log."
         while time.monotonic() - began < WATCH_SECONDS:
             await asyncio.sleep(5)
@@ -202,12 +204,25 @@ class GameBot(discord.Client):
                 return  # started again in the meantime, and that start has its own watcher
             status = await asyncio.to_thread(self.servers.status_of, server)
             steady = steady + 1 if status == "running" else 0
+            if steady >= 2 and not second_start:
+                second_start = True
+                if await asyncio.to_thread(self.servers.finish_first_start, server):
+                    steady = 0
+                    continue
             if steady >= 2:
                 text = f"🟢 **{server.name}** is up. {where(server)}"
                 break
             if status in ("stopped", "removed"):
                 text = f"⚫ **{server.name}** is no longer running."
                 break
+            if status != "running":  # many games start again so quickly that the status never shows it
+                starts.add(await asyncio.to_thread(self.servers.started_at, server))
+            if status == "restarting" or len(starts) > 2:
+                trouble = await asyncio.to_thread(self.servers.trouble, server)
+                if trouble:
+                    await asyncio.to_thread(self.servers.shut_down, server)
+                    text = f"⚠️ **{server.name}** cannot start, so I stopped it. {trouble}"
+                    break
             if status == "restarting":
                 restarting += 1
                 missing = await asyncio.to_thread(self.servers.missing_mods, server)
@@ -252,7 +267,7 @@ class OptionsForm(discord.ui.Modal):
     def __init__(
         self,
         title: str,
-        options: tuple[Option, ...],
+        options: Iterable[Option],
         values: dict[str, str],
         done: Callable[[discord.Interaction, dict[str, str]], Awaitable[None]],
     ):
@@ -292,6 +307,32 @@ class OptionsForm(discord.ui.Modal):
         )
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await answer_error(interaction, error)
+
+
+class Pages(discord.ui.View):
+    """Discord forms are short, so the settings that matter less have a form of their own."""
+
+    def __init__(self, title: str, options: tuple[Option, ...], values: dict[str, str], user_id: int, done):
+        super().__init__(timeout=10 * 60)
+        self.title, self.options, self.values, self.user_id, self.done = title, options, values, user_id, done
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.user_id
+
+    async def show(self, interaction: discord.Interaction, more: bool) -> None:
+        page = [o for o in self.options if o.more is more]
+        await interaction.response.send_modal(OptionsForm(self.title, page, self.values, self.done))
+
+    @discord.ui.button(label="Main settings", style=discord.ButtonStyle.primary)
+    async def main(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await self.show(interaction, False)
+
+    @discord.ui.button(label="More settings", style=discord.ButtonStyle.secondary)
+    async def more(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await self.show(interaction, True)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, _: discord.ui.Item) -> None:
         await answer_error(interaction, error)
 
 
@@ -540,7 +581,8 @@ def add_commands(bot: GameBot) -> None:
 
         chosen = await asyncio.to_thread(servers.template, template)
         if chosen.options:
-            await interaction.response.send_modal(OptionsForm(chosen.label, chosen.options, {}, make))
+            first = [o for o in chosen.options if not o.more]
+            await interaction.response.send_modal(OptionsForm(chosen.label, first, {}, make))
         else:
             await make(interaction, {})
 
@@ -551,7 +593,8 @@ def add_commands(bot: GameBot) -> None:
         admin = bot.is_admin(interaction)
 
         async def save(answer: discord.Interaction, raw: dict[str, str]) -> None:
-            template.clean(raw)
+            template.clean(raw, values)
+            values.update(raw)
             await answer.response.defer(thinking=True)  # a form needs this to get a message to edit
             await answer.edit_original_response(content=f"🟠 Changing **{found.name}**…")
             changed = await asyncio.to_thread(servers.configure, found.name, answer.user.id, admin, raw)
@@ -565,7 +608,11 @@ def add_commands(bot: GameBot) -> None:
         found, template, values = await asyncio.to_thread(
             servers.current_settings, server, interaction.user.id, admin
         )
-        await interaction.response.send_modal(OptionsForm(found.name, template.options, values, save))
+        if any(o.more for o in template.options):
+            pages = Pages(found.name, template.options, values, interaction.user.id, save)
+            await interaction.response.send_message(f"Settings of **{found.name}**", view=pages, ephemeral=True)
+        else:
+            await interaction.response.send_modal(OptionsForm(found.name, template.options, values, save))
 
     @tree.command(name="backup", description="Save a copy of a server", guild=bot.guild)
     @app_commands.describe(server="Which server")

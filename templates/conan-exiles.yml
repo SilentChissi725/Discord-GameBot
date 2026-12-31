@@ -12,10 +12,14 @@ same_ports: true
 memory: 16g
 cpus: 4
 ready_log: LogServerStats
+troubles:
+  '440900/(\d+)/\S+\.pak \(Mod is too old': >-
+    These mods are too old for this version of the game: {1}. Take them off the list in `/settings`,
+    or wait until their makers update them.
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 443030
-  GAME_PARAMS: -Port={{PORT}} -QueryPort={{PORT3}}
+  GAME_PARAMS: -Port={{PORT}} -QueryPort={{PORT3}} -MaxPlayers={{MAX_PLAYERS}}
   UID: 99
   GID: 100
 files:
@@ -27,6 +31,10 @@ files:
     [ServerSettings]
     AdminPassword={{ADMIN_PASSWORD}}
     PVPEnabled={{PVP}}
+    CanDamagePlayerOwnedStructures={{RAIDS}}
+    FriendlyFireDamageMultiplier={{FRIENDLY_FIRE}}
+    PlayerXPRateMultiplier={{XP}}
+    HarvestAmountMultiplier={{HARVEST}}
   # The image fills this in from the list of mods. Written here so that it is emptied too.
   /serverdata/serverfiles/ConanSandbox/Mods/modlist.txt: '[[;{{WS_CONTENT}}]]'
 options:
@@ -49,3 +57,20 @@ options:
   PVP:
     label: Players can hurt each other
     choices: {False: 'No', True: 'Yes'}
+  MAX_PLAYERS: {label: Most players at once, default: 20, match: '[1-9]\d?', more: true}
+  RAIDS:
+    label: Players can break each other's buildings
+    choices: {False: 'No', True: 'Yes'}
+    more: true
+  FRIENDLY_FIRE:
+    label: Damage to your own clan
+    choices: {0.25: A quarter (normal), 0: None, 1: All of it}
+    more: true
+  XP:
+    label: Experience
+    choices: {1: Normal, 1.5: 1.5 times, 2: 2 times, 3: 3 times, 5: 5 times}
+    more: true
+  HARVEST:
+    label: Harvest
+    choices: {1: Normal, 1.5: 1.5 times, 2: 2 times, 3: 3 times, 5: 5 times}
+    more: true

@@ -8,7 +8,7 @@ A game file can hold for example:
         ServerPassword={{PASSWORD}}
 
 A part in [[double brackets]] is left out when a value in it is empty. For a list, the part
-in {{#MODS}}<id>{{.}}</id>{{/MODS}} is repeated for every item.
+in {{#MODS}}<id>{{.}}</id>{{/MODS}} is repeated for every item. In "env", <<json {"a": "{{A}}"}>> becomes base64.
 
 The file is written when the server is made. After that it belongs to the game and the
 admin: /settings only changes the lines whose answers changed.
@@ -23,9 +23,10 @@ import os
 import re
 from xml.sax.saxutils import escape
 
-PLACE = re.compile(r"\{\{(\w+)(?::(hash|salt))?\}\}")
+PLACE = re.compile(r"\{\{(\w+)(?:\|(\w+))?(?::(hash|salt))?\}\}")  # {{A|B}}: B if A is empty
 EACH = re.compile(r"\{\{#(\w+)\}\}(.*?)\{\{/\1\}\}", re.DOTALL)
-NAMES = re.compile(r"\{\{#?(\w+)(?::(?:hash|salt))?\}\}")
+ENCODED = re.compile(r"<<json (.*?)>>", re.DOTALL)
+NAMES = re.compile(r"\{\{#?(\w+)(?:\|(\w+))?(?::(?:hash|salt))?\}\}")
 OPTIONAL = re.compile(r"\[\[(.*?)\]\]")
 
 
@@ -42,7 +43,12 @@ def _drop_empty(text: str, values: dict[str, str]) -> str:
 
 
 def fill_env(text: str, values: dict[str, str]) -> str:
-    return PLACE.sub(lambda m: values.get(m[1], m[0]), _drop_empty(text, values))
+    def encode(found: re.Match) -> str:  # for images that take their settings as one token
+        filled = Filler("a.json", found[1], values).fill(found[1])
+        return base64.urlsafe_b64encode(json.dumps(json.loads(filled)).encode()).decode().rstrip("=")
+
+    text = ENCODED.sub(encode, text)
+    return PLACE.sub(lambda m: values.get(m[1], m[0]) or values.get(m[2], ""), _drop_empty(text, values))
 
 
 def unknown_names(text: str, known: set[str]) -> list[str]:
@@ -50,7 +56,7 @@ def unknown_names(text: str, known: set[str]) -> list[str]:
 
 
 def names_in(text: str) -> list[str]:
-    return [m[1] for m in NAMES.finditer(text)]
+    return [name for m in NAMES.finditer(text) for name in m.groups() if name]
 
 
 class Filler:
@@ -67,7 +73,7 @@ class Filler:
             self.quote = str
 
     def _value(self, found: re.Match) -> str:
-        value, form = self.values[found[1]], found[2]
+        value, form = self.values[found[1]] or self.values.get(found[2], ""), found[3]
         if form and value:  # Space Engineers only accepts a password in this form
             made = hashlib.pbkdf2_hmac("sha1", value.encode(), self.salt, 10_000, 20)
             return base64.b64encode(made if form == "hash" else self.salt).decode()
@@ -101,10 +107,11 @@ def changed_text(path: str, text: str, values: dict[str, str], before: dict[str,
 
     for number, line in enumerate(template):
         names = names_in(line)
-        if all(values[n] == before.get(n) for n in names):
+        at = find(line)
+        if all(values[n] == before.get(n) or (at is not None and before.get(n) is None) for n in names):
             continue
         filled = filler.fill(line)
-        if (at := find(line)) is not None:
+        if at is not None:
             indent = re.match(r"\s*", lines[at])[0]
             lines[at] = indent + filled.strip()
             continue

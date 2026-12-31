@@ -18,6 +18,7 @@ import secrets as randomness
 import shutil
 import socket
 import stat
+import tempfile
 import threading
 import time
 import zipfile
@@ -25,13 +26,15 @@ import zlib
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import BinaryIO, Callable
 
 import docker
 import yaml
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 
 import game_files
+import steam
+import thunderstore
 import unraid_templates
 
 log = logging.getLogger("gamebot")
@@ -48,14 +51,16 @@ fill it in.
 To change a built-in game: make a file with the same name in the folder above, holding only
 what should be different, for example "memory: 9g". The rest stays up to date by itself.
 """
+NOTHING = "-"  # a choice in a menu that leaves the setting out
 MOST_PORTS = 50
+MOST_FIELDS = 5  # in one Discord form
 ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
     *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
-    *("files", "owner", "join_code", "before_stop", "same_ports", "edits"),
+    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names"),
 }
-OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join"}
+OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
 RESTART = {"Name": "unless-stopped"}
@@ -63,6 +68,7 @@ LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWZabcdefghijkmnpqrstuvwz23456789"  # hard to misread
 BIGGEST_FILE = 5_000_000  # of the settings files that the bot changes
+FETCHED = ".from-thunderstore"  # which mods came from there, in the mods folder
 MOST_MOD_FILES, MOST_MOD_BYTES = 20_000, 2 * 1024**3  # in one .zip
 
 
@@ -106,6 +112,7 @@ class Option:
     images: dict[str, str]  # pattern for the value -> image to use instead
     links: dict[str, str]  # for lists: pattern for one line -> variable it goes into
     join: str = ","  # what the game wants between the items of a list
+    more: bool = False  # on the second page of /settings, and not in /create
 
     def clean(self, value: str) -> str:
         value = value.strip()
@@ -114,6 +121,8 @@ class Option:
                 raise BotError(f"**{self.label}** cannot be empty.")
             return ""
         if self.choices:
+            if value == NOTHING:
+                return value
             if value not in self.choices:
                 raise BotError(f"**{self.label}** has to be one of the choices.")
             return value
@@ -137,7 +146,7 @@ class Option:
 
     def env(self, value: str) -> dict[str, str]:
         if not self.links:
-            return {self.key: value} if value else {}
+            return {self.key: value} if value and value != NOTHING else {}
         lists = {variable: [] for variable in self.links.values()}  # an empty list removes old mods
         for variable, name in filter(None, map(self._link, value.split())):
             lists[variable].append(name)
@@ -151,6 +160,8 @@ class ModFolder:
     unzip: str | None  # put the inside of a .zip in a folder: any, or only folders with this file
     missing_list: str | None  # file in which the game lists mods to download by hand
     missing_folder: str | None
+    thunderstore: str | None  # option with a list of mods to download from there
+    leave_out: tuple[str, ...]  # packages that the image already has
 
 
 @dataclass(frozen=True)
@@ -177,11 +188,17 @@ class Template:
     owner: tuple[int, int]  # who the folders belong to, for images that cannot change it
     before_stop: tuple[str, ...]  # commands for games that do not save when Docker stops them
     same_ports: bool  # can run on the same port numbers as the address, using {{PORT}}
-    edits: dict[str, tuple[str, str]]  # file that the game makes -> (pattern, what to put there)
+    edits: tuple[tuple[str, str, str, bool], ...]  # file that the game makes, pattern, what to put
+    # there, and whether the game only takes it after its first start
+    mod_names: tuple[str, str, str] | None  # option with Workshop items, option for their mod IDs, how to write one
+    troubles: dict[str, str]  # pattern for the log of a game that does not start -> what to tell people
     join_code: str | None  # variable for a code that players join with instead of an address
 
-    def clean(self, raw: dict[str, str]) -> dict[str, str]:
-        return {o.key: o.clean(raw.get(o.key, o.default)) for o in self.options}
+    def clean(self, raw: dict[str, str], stored: dict[str, str] | None = None) -> dict[str, str]:
+        """`stored` are the answers of an existing server. A question that is new since then stays
+        open, so that something the admin set by hand is not replaced by our default."""
+        given = {**(stored or {}), **raw}
+        return {o.key: o.clean(given.get(o.key, o.default)) for o in self.options if stored is None or o.key in given}
 
     def image_for(self, values: dict[str, str]) -> str:
         for option in self.options:
@@ -300,6 +317,7 @@ def _parse_option(key: str, o: dict) -> Option:
         images={str(k): str(v) for k, v in (o.get("images") or {}).items()},
         links={str(k): str(v) for k, v in (o.get("links") or {}).items()},
         join=str(o.get("join") or ","),
+        more=bool(o.get("more", False)),
     )
     for pattern in (option.match, *option.images, *option.links):
         re.compile(pattern)
@@ -313,8 +331,13 @@ def _parse_template(key: str, t: dict) -> Template:
         options.setdefault(
             t["player_env"], {"label": "Your Minecraft username", "match": "[A-Za-z0-9_]{3,16}"}
         )
-    if len(options) > 5:
-        raise ValueError("Discord forms hold 5 options at most")
+    if len(options) > MOST_FIELDS and not any((o or {}).get("more") for o in options.values()):
+        raise ValueError("Discord forms hold 5 options at most. Put 'more: true' in the ones for the second page")
+    for page in (False, True):
+        if sum(bool((o or {}).get("more")) is page for o in options.values()) > MOST_FIELDS:
+            raise ValueError("Discord forms hold 5 options at most, so 5 and another 5 with 'more: true'")
+    if wrong := [k for k, o in options.items() if (o or {}).get("more") and o.get("required")]:
+        raise ValueError(f"option {wrong[0]}: /create does not ask for it, so it cannot be required")
     data = t["data"]
     if isinstance(data, dict):
         folders = {str(d): str(name) for d, name in data.items()}
@@ -339,6 +362,8 @@ def _parse_template(key: str, t: dict) -> Template:
             unzip="" if m.get("unzip") is True else str(m["unzip"]) if m.get("unzip") else None,
             missing_list=m.get("missing_list"),
             missing_folder=m.get("missing_folder"),
+            thunderstore=str(m["thunderstore"]) if m.get("thunderstore") else None,
+            leave_out=tuple(str(x) for x in m.get("leave_out") or []),
         )
         for part in (*mods.folder.split("/"), *filter(None, (mods.missing_list, mods.missing_folder))):
             if not re.fullmatch(r"[\w-][\w.-]*", part):
@@ -351,15 +376,22 @@ def _parse_template(key: str, t: dict) -> Template:
     if any("/" in f for f in skip):
         raise ValueError("folders to skip in backups are names without slashes")
     files = {str(path): str(text) for path, text in (t.get("files") or {}).items()}
-    edits = {str(path): (str(e["find"]), str(e["put"])) for path, e in (t.get("edits") or {}).items()}
+    edits = tuple(
+        (str(path), str(e["find"]), str(e["put"]), bool(e.get("late", False)))
+        for path, given in (t.get("edits") or {}).items()
+        for e in (given if isinstance(given, list) else [given])
+    )
+    troubles = {str(pattern): str(text) for pattern, text in (t.get("troubles") or {}).items()}
+    for pattern in troubles:
+        re.compile(pattern)
     known = {"NAME", *map(str, options)}
     known |= {str(name) for o in options.values() for name in ((o or {}).get("links") or {}).values()}
-    for path, (find, put) in edits.items():
+    for path, find, put, _ in edits:
         re.compile(find)
         if wrong := game_files.unknown_names(path + put, known):
             raise ValueError(f"edits: {path} uses {wrong[0]}, which is not an option")
     known |= {"PORT" + (str(n) if n > 1 else "") for n in range(1, len(ports) + 1)}
-    for path, text in [*files.items(), *dict.fromkeys(edits, "").items()]:
+    for path, text in [*files.items(), *((path, "") for path, *_ in edits)]:
         if ".." in path.split("/") or path.endswith("/") or not any(path.startswith(f"{d.rstrip('/')}/") for d in folders):
             raise ValueError(f"files: {path} is not inside a data folder")
         if wrong := game_files.unknown_names(text, known):
@@ -389,6 +421,8 @@ def _parse_template(key: str, t: dict) -> Template:
         files=files,
         same_ports=bool(t.get("same_ports", False)),
         edits=edits,
+        troubles=troubles,
+        mod_names=(str(names["from"]), str(names["to"]), str(names.get("as", "{}"))) if (names := t.get("mod_names")) else None,
         before_stop=tuple(str(c) for c in t.get("before_stop") or []),
         owner=(int(owner[1]), int(owner[2] or owner[1])),
         join_code=str(t["join_code"]) if t.get("join_code") else None,
@@ -778,6 +812,19 @@ class Servers:
             return "Docker 29.4.2 has a fault that keeps Steam games from downloading. Update Unraid, or Docker."
         return None
 
+    def trouble(self, server: Server) -> str | None:
+        """What the game's log says about why it does not start, in words for its owner."""
+        template = self.config.get().templates.get(server.template)
+        if not template or not template.troubles:
+            return None
+        container = self.client.containers.get(server.container_id)
+        text = container.logs(tail=2000).decode("utf-8", "replace")
+        for pattern, explanation in template.troubles.items():
+            if found := list(re.finditer(pattern, text)):
+                last = [m.group(1) for m in found if m.groups()]
+                return explanation.replace("{1}", ", ".join(dict.fromkeys(last))[:200])
+        return None
+
     def find(self, name: str) -> Server:
         """The only way from a typed name to a container."""
         wanted = name.strip().lower()
@@ -791,6 +838,12 @@ class Servers:
             return self._status(self.client.containers.get(server.container_id))
         except NotFound:
             return "removed"
+
+    def started_at(self, server: Server) -> str:
+        try:
+            return self.client.containers.get(server.container_id).attrs["State"]["StartedAt"]
+        except NotFound:
+            return ""
 
     def port_holder(self, server: Server) -> Server | None:
         """With share_ports on: the listed server that is running on this server's port."""
@@ -971,7 +1024,7 @@ class Servers:
     ) -> Server:
         """`raw` is the filled-in form. Without a port, the one with the fewest servers is used."""
         template = self.template(template_key)
-        values = template.clean(raw or {})
+        values = self._with_mod_names(template, template.clean(raw or {}), {})
         name = name.strip().lower().replace(" ", "-")
         if not NAME_RE.fullmatch(name):
             raise BotError("Names can use letters, numbers and dashes, 2 to 24 characters.")
@@ -979,9 +1032,9 @@ class Servers:
         # Check first so nobody waits for a download that ends in "no", then again under the lock.
         self._check_can_create(template, name, owner_id, port)
         self._pull(template.image_for(values))
-        with self._lock:
+        with self._downloaded(template, values) as mods, self._lock:
             slot = self._check_can_create(template, name, owner_id, port)
-            return self._create(template, name, owner_id, slot.ports, values, start=not slot.running)
+            return self._create(template, name, owner_id, slot.ports, values, not slot.running, mods)
 
     def _check_can_create(self, template: Template, name: str, owner_id: int, port: str | None) -> Slot:
         servers = self.list()
@@ -1031,7 +1084,7 @@ class Servers:
                 raise BotError("The game image could not be downloaded. Try again later.") from exc
 
     def _create(
-        self, t: Template, name: str, owner_id: int, ports: Ports, values: dict[str, str], start: bool
+        self, t: Template, name: str, owner_id: int, ports: Ports, values: dict[str, str], start: bool, mods: dict | None
     ) -> Server:
         path = self.folder / name
         path.mkdir()
@@ -1040,6 +1093,7 @@ class Servers:
             os.chown(path, *t.owner)
             container = self._new_container(t, name, owner_id, ports, values)
             self._write_files(t, name, self._answers(t, name, values, self._inside_ports(t, ports)))
+            self._install_mods(t, name, mods)
             if start:
                 self._start(container.id)
         except Exception as exc:
@@ -1128,7 +1182,8 @@ class Servers:
         found = {"NAME": name}
         found |= {"PORT" + (str(n) if n > 1 else ""): str(port) for n, port in enumerate(ports, 1)}
         for option in t.options:
-            found[option.key] = values.get(option.key, "")
+            value = values.get(option.key, option.default)
+            found[option.key] = "" if value == NOTHING and option.choices else value
             if option.links:
                 found |= option.env(found[option.key])
         return found
@@ -1139,31 +1194,61 @@ class Servers:
         inside = max((d for d in t.data if path.startswith(f"{d.rstrip('/')}/")), key=len)
         return [*filter(None, [t.data[inside], *path[len(inside) :].split("/")])]
 
-    def _edit_files(self, container, also_empty: bool = False) -> None:
-        """Changes parts of files that the game makes by itself, such as the world's list of mods.
+    def _edits(self, container, before: dict[str, str] | None = None):
+        """Files of the game in which something has to change: (folders, file, new text, owner).
 
-        An empty answer leaves the file alone, unless it was just emptied: the admin may have
-        filled in something by hand.
+        Normally that is what was answered differently from `before`. Without it, only what the
+        game could not take at its first start, such as the mods of a world that did not exist.
         """
         t = self.config.get().templates.get(container.labels.get(f"{LABEL}template"))
         if not t or not t.edits:
             return
         name = container.labels[f"{LABEL}name"]
         answers = self._answers(t, name, json.loads(container.labels[f"{LABEL}options"]), ())
-        for path, (find, put) in t.edits.items():
-            if not also_empty and not any(answers[n] for n in game_files.names_in(put)):
+        texts: dict[tuple[str, ...], tuple[str, str]] = {}
+        for path, find, put, late in t.edits:
+            used = game_files.names_in(put)
+            if before is None and not (late and any(answers[n] for n in used)):
+                continue  # an empty list: the admin may have filled in something by hand
+            if before is not None and all(before.get(n) in (None, answers[n]) for n in used):
                 continue
-            try:
-                parts = self._place(t, game_files.new_text(path, path, answers))
+            parts = tuple(self._place(t, game_files.new_text(path, path, answers)))
+            if parts not in texts:
                 if not (self.folder / name).joinpath(*parts).is_file():
-                    continue  # it comes with the first start
-                with self._open_path(name, parts[:-1], t.owner) as fd:
-                    now = self._read_file(fd, parts[-1]) or ""
-                    new = re.sub(find, lambda _: game_files.new_text(path, put, answers), now, count=1, flags=re.DOTALL)  # noqa: B023
-                    if new != now:
-                        self._replace_file(fd, parts[-1], new.encode("utf-8", "surrogateescape"), t.owner)
-            except (OSError, BotError) as exc:
-                log.error("%s: could not change %s: %s", name, path, exc)
+                    continue
+                with self._open_path(name, list(parts[:-1]), t.owner) as fd:
+                    texts[parts] = (self._read_file(fd, parts[-1]) or "",) * 2
+            was, now = texts[parts]
+            if before is None:  # the game writes the list in its own way, so look at what is in it
+                wanted = [x for n in used for x in re.split(r"[\s,;]+", answers[n]) if x]
+                if all(x in now for x in wanted):
+                    continue
+            new = game_files.new_text("a.xml" if put.lstrip().startswith("<") else path, put, answers)
+            texts[parts] = was, re.sub(find, lambda _, new=new: new, now, count=1, flags=re.DOTALL)
+        for parts, (was, now) in texts.items():
+            if now != was:
+                yield name, list(parts[:-1]), parts[-1], now, t.owner
+
+    def _edit_files(self, container, before: dict[str, str] | None = None) -> None:
+        try:
+            for name, folders, file, text, owner in self._edits(container, before):
+                with self._open_path(name, folders, owner) as fd:
+                    self._replace_file(fd, file, text.encode("utf-8", "surrogateescape"), owner)
+        except (OSError, BotError) as exc:
+            log.error("%s: could not change its settings files: %s", container.name, exc)
+
+    def finish_first_start(self, server: Server) -> bool:
+        """Some games only take their mods once the world exists. Then a second start is needed."""
+        try:
+            container = self.client.containers.get(server.container_id)
+            if not any(self._edits(container)):
+                return False
+        except (OSError, BotError, NotFound):
+            return False
+        with self._lock:
+            self.shut_down(server)
+            self._start(server.container_id)
+        return True
 
     def _write_files(
         self, t: Template, name: str, answers: dict[str, str], before: dict[str, str] | None = None
@@ -1226,18 +1311,19 @@ class Servers:
 
     def configure(self, name: str, user_id: int, is_admin: bool, raw: dict[str, str]) -> Server:
         """Builds the container again with new settings. The world, port and owner stay."""
-        _, template, _ = self.current_settings(name, user_id, is_admin)
-        values = template.clean(raw)
+        server, template, stored = self.current_settings(name, user_id, is_admin)
+        values = self._with_mod_names(template, template.clean(raw, stored), stored)
         self._pull(template.image_for(values))
-        with self._lock:
+        with self._downloaded(template, values, server.name) as mods, self._lock:
             server, template, _ = self.current_settings(name, user_id, is_admin)
             if server.running:
                 self.shut_down(server)
             try:
                 self._rebuild(server, template, values)
+                self._install_mods(template, server.name, mods)
             except BotError:
                 if server.running:
-                    self._start(server.container_id)
+                    self._start(self.find(server.name).container_id)
                 raise
             if server.running:
                 self._start_or_rebuild(self.find(server.name))
@@ -1267,11 +1353,12 @@ class Servers:
                 template, server.name, server.owner_id, ports, values, old.labels.get(f"{LABEL}code")
             )
             old_ports = {int(b["HostPort"]): int(inside.split("/")[0]) for inside, found in (old.attrs["HostConfig"]["PortBindings"] or {}).items() for b in found}
-            before = self._answers(template, server.name, json.loads(server.values), tuple(old_ports.get(p, 0) for p in ports))
+            stored = json.loads(server.values)
+            before = self._answers(template, server.name, stored, tuple(old_ports.get(p, 0) for p in ports))
+            before |= {o.key: None for o in template.options if o.key not in stored}  # a new question
             now = self._answers(template, server.name, values, self._inside_ports(template, ports))
             self._write_files(template, server.name, now, before)
-            if values != json.loads(server.values):
-                self._edit_files(new, also_empty=True)
+            self._edit_files(new, before)
         except Exception as exc:
             if new is not None:
                 new.remove(force=True)
@@ -1359,7 +1446,7 @@ class Servers:
             raise BotError(f"`{filename}` is not a mod file. This game uses {' or '.join(mods.files)}.")
         folder = mods.folder
         if mods.unzip is not None and filename.lower().endswith(".zip"):
-            return self._unzip(server, mods, filename, content)
+            return self._unzip(server.name, self.config.get().templates[server.template], filename, io.BytesIO(content))
 
         def plain(text: str) -> str:  # Discord changes some characters in file names
             return re.sub(r"[^a-z0-9]", "", text.lower())
@@ -1371,11 +1458,80 @@ class Servers:
             self._replace_file(fd, filename, content, self.config.get().templates[server.template].owner)
         return filename
 
-    def _unzip(self, server: Server, mods: ModFolder, filename: str, content: bytes) -> str:
-        """Unpacks the mods in a .zip, each into a folder of its own. An older version is replaced."""
-        owner = self.config.get().templates[server.template].owner
+    def _fetched(self, t: Template, name: str) -> dict[str, str]:
+        """Mods that came from the list on the form, and their versions."""
         try:
-            pack = zipfile.ZipFile(io.BytesIO(content))
+            with self._open_path(name, t.mods.folder.split("/"), t.owner) as fd:
+                found = json.loads(self._read_file(fd, FETCHED) or "{}")
+                return {k: v for k, v in found.items() if re.fullmatch(r"\w+-\w+", k) and _is_folder(k, fd)}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    @staticmethod
+    def _with_mod_names(t: Template, values: dict[str, str], stored: dict[str, str]) -> dict[str, str]:
+        """Project Zomboid wants the Workshop item and the mod's own ID. Looks up the second one
+        for items that are new on the form, and drops those of items that are gone."""
+        if not t.mod_names:
+            return values
+        source, target, form = t.mod_names
+        option = next(o for o in t.options if o.key == source)
+
+        def items(found: dict[str, str]) -> list[str]:
+            return [x for text in option.env(found.get(source, "")).values() for x in text.split(option.join) if x]
+
+        now, had = items(values), items(stored)
+        changed = [x for x in dict.fromkeys(now + had) if (x in now) != (x in had)]
+        found = steam.mod_ids(changed)
+        names = [x.strip() for x in values.get(target, "").split(";") if x.strip()]
+        for item in changed:
+            for name in (form.replace("{}", x) for x in found.get(item, [])):
+                if item in now and name not in names:
+                    names.append(name)
+                elif item not in now and name in names:
+                    names.remove(name)
+        return {**values, target: ";".join(names)}
+
+    @contextlib.contextmanager
+    def _downloaded(self, t: Template, values: dict[str, str], name: str | None = None):
+        """Downloads the mods on the form that the server does not have yet. This can take a
+        while, so it is done before anyone else has to wait. Gives title -> (version, file)."""
+        option = next((o for o in t.options if t.mods and o.key == t.mods.thunderstore), None)
+        if option is None:
+            yield None
+            return
+        wanted = [x for text in option.env(values.get(option.key, "")).values() for x in text.split(option.join) if x]
+        had = self._fetched(t, name) if name else {}
+        with contextlib.ExitStack() as files:
+            ready = {}
+            try:
+                for title, (version, url) in thunderstore.resolve(wanted, t.mods.leave_out).items():
+                    file = None
+                    if had.get(title) != version:
+                        file = files.enter_context(tempfile.TemporaryFile(dir=self.folder))
+                        thunderstore.download(url, file)
+                    ready[title] = (version, file)
+            except thunderstore.ModError as exc:
+                raise BotError(str(exc)) from exc
+            yield ready
+
+    def _install_mods(self, t: Template, name: str, ready: dict | None) -> None:
+        """Mods that people uploaded by hand are left alone."""
+        had = self._fetched(t, name) if ready is not None else {}
+        if not ready and not had:
+            return
+        for title, (_, file) in ready.items():
+            if file:
+                self._unzip(name, t, f"{title}.zip", file)
+        with self._open_path(name, t.mods.folder.split("/"), t.owner) as fd:
+            for title in had.keys() - ready.keys():
+                shutil.rmtree(title, ignore_errors=True, dir_fd=fd)
+            self._replace_file(fd, FETCHED, json.dumps({k: v for k, (v, _) in ready.items()}).encode(), t.owner)
+
+    def _unzip(self, name: str, t: Template, filename: str, content: BinaryIO) -> str:
+        """Unpacks the mods in a .zip, each into a folder of its own. An older version is replaced."""
+        owner, mods = t.owner, t.mods
+        try:
+            pack = zipfile.ZipFile(content)
             files = {tuple(i.filename.replace("\\", "/").split("/")): i for i in pack.infolist() if not i.is_dir()}
         except (zipfile.BadZipFile, ValueError) as exc:
             raise BotError(f"`{filename}` is damaged.") from exc
@@ -1399,13 +1555,13 @@ class Servers:
         done = []
         for root, title in roots.items():
             title = re.sub(r"[^\w .+()\[\]'!&,-]", "_", title).strip(" .")[:80] or "mod"
-            with self._open_path(server.name, top, owner) as fd:
+            with self._open_path(name, top, owner) as fd:
                 shutil.rmtree(".unzip", ignore_errors=True, dir_fd=fd)
             for parts, info in files.items():
                 if parts[: len(root)] != root:
                     continue
                 *folders, last = parts[len(root) :]
-                with self._open_path(server.name, [*top, ".unzip", *folders], owner) as fd:
+                with self._open_path(name, [*top, ".unzip", *folders], owner) as fd:
                     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                     try:
                         with pack.open(info) as source, open(os.open(last, flags, 0o664, dir_fd=fd), "wb") as target:
@@ -1413,7 +1569,7 @@ class Servers:
                             shutil.copyfileobj(source, target)
                     except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error) as exc:
                         raise BotError(f"`{filename}` is damaged.") from exc
-            with self._open_path(server.name, top, owner) as fd:
+            with self._open_path(name, top, owner) as fd:
                 with contextlib.suppress(FileNotFoundError):
                     shutil.rmtree(title, dir_fd=fd)
                 os.rename(".unzip", title, src_dir_fd=fd, dst_dir_fd=fd)

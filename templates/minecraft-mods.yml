@@ -50,3 +50,24 @@ options:
     label: Your Minecraft username
     hint: Makes you operator, so you can use commands in the game.
     match: '[A-Za-z0-9_]{3,16}'
+  MAX_PLAYERS: {label: Most players at once, default: 20, match: '[1-9]\d{0,2}', more: true}
+  PVP:
+    label: Players can hurt each other
+    hint: From Minecraft 1.21.9 on this is a game rule, so use "/gamerule pvp false" in the game.
+    choices: {true: 'Yes', false: 'No'}
+    more: true
+  VIEW_DISTANCE:
+    label: How far you can see
+    hint: 3 to 32. Lower it if the server is slow.
+    default: 10
+    match: '[3-9]|[12]\d|3[0-2]'
+    more: true
+  SEED:
+    label: Seed (optional)
+    hint: Only counts for a new world.
+    match: '-?[A-Za-z0-9 _]{1,40}'
+    more: true
+  MODE:
+    label: Game mode
+    choices: {survival: Survival, creative: Creative, adventure: Adventure}
+    more: true

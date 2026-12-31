@@ -12,6 +12,10 @@ ready_log: Dedicated Server now running on Port
 backup: {skip: [.server, Cache, Logs]}   # downloaded or made again; it is stopped for a moment
 mods: {folder: Mods, files: [.zip]}
 env:
+  VS_CONFIG_TOKEN: >-
+    v2.<<json {"world": {[["Seed": "{{SEED}}"]]}, "worldConfiguration": {"gameMode": "{{GAME_MODE}}",
+    "deathPunishment": "{{DEATH}}", "creatureHostility": "{{CREATURES}}", "temporalStorms": "{{STORMS}}"},
+    "server": {"AllowPvP": {{PVP}}}}>>
   VS_WHITELIST_MODE: 1   # 1 = everyone may join, 2 = only players on the whitelist
   PUID: 99
   PGID: 100
@@ -31,7 +35,27 @@ options:
       '([\w-]+@[\w.-]+|[\w-]+)': VS_MODS
   VS_PASSWORD:
     label: Password to join (optional)
-  VS_MAX_CLIENTS:
-    label: Most players at once
-    default: 16
-    match: '[1-9]\d?'
+  GAME_MODE:
+    label: Game mode
+    hint: Only counts for a new world.
+    choices: {survival: Survival, creative: Creative}
+  CREATURES:
+    label: Creatures
+    hint: Only counts for a new world.
+    choices: {aggressive: Dangerous (normal), passive: Only when attacked, 'off': Harmless}
+  VS_MAX_CLIENTS: {label: Most players at once, default: 16, match: '[1-9]\d?', more: true}
+  PVP:
+    label: Players can hurt each other
+    choices: {true: 'Yes', false: 'No'}
+    more: true
+  DEATH:
+    label: When you die
+    hint: Only counts for a new world.
+    choices: {drop: You drop everything, keep: You keep everything}
+    more: true
+  STORMS:
+    label: Temporal storms
+    hint: Only counts for a new world.
+    choices: {sometimes: Sometimes (normal), 'off': Never, rare: Rarely, often: Often}
+    more: true
+  SEED: {label: Seed (optional), hint: Only counts for a new world., match: '\d{1,10}', more: true}

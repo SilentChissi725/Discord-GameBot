@@ -31,7 +31,9 @@ ANSWERS = {
 }
 LINKS = {  # real mods; only for looking at whether they arrive
     "conan-exiles": ("WS_CONTENT", "https://steamcommunity.com/sharedfiles/filedetails/?id=3725018456", "3725018456"),
-    "project-zomboid": ("WORKSHOP_IDS", "https://steamcommunity.com/sharedfiles/filedetails/?id=2392709985&searchtext=", "2392709985"),
+    "project-zomboid": ("WORKSHOP_IDS", "https://steamcommunity.com/sharedfiles/filedetails/?id=3171167894&searchtext=", "damnlib"),
+    "valheim": ("MODS", "https://thunderstore.io/c/valheim/p/ValheimModding/Jotunn/", "Loading [Jotunn"),
+    "vintage-story": ("VS_MODS", "https://mods.vintagestory.at/carryon", "carryon"),
     "space-engineers": ("MODS", "https://steamcommunity.com/sharedfiles/filedetails/?id=514062285", "514062285"),
 }
 MODINFO = """<?xml version="1.0" encoding="UTF-8"?>
@@ -97,14 +99,17 @@ def fetch(url: str, data: bytes | None = None) -> bytes:
         return page.read()
 
 
-def fresh_mod(app: int) -> str:
+def fresh_mod() -> str:
     """A small mod that was updated lately, because games refuse old ones."""
-    page = fetch(f"https://steamcommunity.com/workshop/browse/?appid={app}&browsesort=lastupdated&section=readytouseitems").decode()
-    ids = list(dict.fromkeys(re.findall(r"filedetails/\?id=(\d+)", page)))[:20]
+    ids = [1113901982, 1159180273, 1369743238, 2050780234, 1797359985, 1629644846, 933782986, 890509770, 1444947329]
+    ids += [880454836, 3725018456, 1928978003, 2723987721, 2411388528, 2279131041, 1976970830, 2376449518, 1734383367]
     asked = "&".join([f"itemcount={len(ids)}", *(f"publishedfileids[{n}]={i}" for n, i in enumerate(ids))])
     found = json.loads(fetch("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", asked.encode()))
     details = [d for d in found["response"]["publishedfiledetails"] if d.get("result") == 1]
-    best = min(details, key=lambda d: int(d["file_size"]))
+    details = [d for d in details if d.get("consumer_app_id") == 440900 and int(d["file_size"]) < 500_000_000]
+    for d in details:
+        say(d["publishedfileid"], d["title"], d["file_size"], time.strftime("%Y-%m-%d", time.gmtime(d["time_updated"])))
+    best = max(details, key=lambda d: d["time_updated"])
     say("Mod to try:", best["publishedfileid"], best["title"], best["file_size"], "bytes, updated", time.ctime(best["time_updated"]))
     return best["publishedfileid"]
 
@@ -115,10 +120,6 @@ def upload(servers, key: str) -> str | None:
         pack = zipped({"Some pack/CiTestMod/ModInfo.xml": MODINFO, "Some pack/CiTestMod/Config/items.xml": "<configs/>"})
         say("Uploaded:", servers.save_mod("ci-test", 1, True, "pack.zip", pack))
         return "Loaded Mod: CiTestMod"
-    if key == "valheim":
-        url = json.loads(fetch("https://thunderstore.io/api/experimental/package/ValheimModding/Jotunn/"))["latest"]["download_url"]
-        say("Uploaded:", servers.save_mod("ci-test", 1, True, "Jotunn.zip", fetch(url)))
-        return "Jotunn"
     return None
 
 
@@ -128,6 +129,10 @@ def wait(servers, client, minutes: int) -> bool:
         server = servers.find("ci-test")
         container = client.containers.get("GameBot-ci-test")
         if server.status == "running":
+            time.sleep(5)
+            if servers.finish_first_start(server):
+                say("Second start, now that there is a world")
+                continue
             return True
         if container.attrs["RestartCount"] > 3 or not server.running:
             say("It keeps stopping:", server.status, container.attrs["State"])
@@ -168,12 +173,14 @@ def main() -> None:
     if key in LINKS:
         raw[LINKS[key][0]], expected = LINKS[key][1:]
         if key == "conan-exiles" and not os.environ.get("OLD_MOD"):
-            expected = raw["WS_CONTENT"] = fresh_mod(440900)
+            expected = raw["WS_CONTENT"] = fresh_mod()
     began = time.time()
     made = servers.create(key, "ci-test", 1, raw=raw)
     say(f"Created {made.name} at {made.address!r}, image {client.images.get(template.image).attrs['Size'] // 10**6} MB")
     ready = wait(servers, client, MINUTES)
     container = client.containers.get("GameBot-ci-test")
+    if not ready:
+        say("What the bot tells people:", servers.trouble(servers.find("ci-test")))
     say("READY after" if ready else "NOT READY after", int(time.time() - began), "seconds")
     print("\n".join(lines(container, 400)))
     problems = [] if ready else ["never ready"]
@@ -223,7 +230,9 @@ def main() -> None:
         print(container.client.containers.run(template.image, ["-c", "ls /home/steam/pz-dedicated/media/lua/shared/Sandbox"], entrypoint="bash", remove=True).decode())
 
     if ready:
-        changed = {**json.loads(servers.find("ci-test").values), **({"PASSWORD": "other-67890"} if "PASSWORD" in raw else {})}
+        changed = {"PASSWORD": "other-67890"} if "PASSWORD" in raw else {}
+        changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key != "MOD_LOADER"}
+        say("Changing:", changed)
         expected = upload(servers, key) or expected
         servers.configure("ci-test", 1, False, changed)
         show_files(servers, template)

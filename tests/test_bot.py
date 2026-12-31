@@ -51,6 +51,9 @@ def make(admin=ADMIN):
     b.load_commands(GUILD)
     b.servers.template.return_value = NS(label="Fake", options=(), clean=lambda raw: raw)
     b.servers.missing_mods.return_value = []
+    b.servers.trouble.return_value = None
+    b.servers.finish_first_start.return_value = False
+    b.servers.started_at.return_value = "today"
     return b
 
 
@@ -212,7 +215,10 @@ def test_every_built_in_form_fits_discord(game):
         form = i.response.send_modal.await_args.args[0]
         data = form.to_dict()
         assert len(data["title"]) <= 45 and 1 <= len(data["components"]) <= 5
-        assert [c["type"] for c in data["components"]] == [18] * len(t.options)
+        assert [c["type"] for c in data["components"]] == [18] * sum(not o.more for o in t.options)
+        if any(o.more for o in t.options):
+            second = mod.OptionsForm(t.label, [o for o in t.options if o.more], {}, None).to_dict()
+            assert 1 <= len(second["components"]) <= 5
 
     asyncio.run(go())
 
@@ -264,12 +270,26 @@ def test_settings_form_shows_current_values():
         b.servers.configure.return_value = OTHER
         i = interaction()
         await command(b, "settings").callback(i, "two")
-        form = i.response.send_modal.await_args.args[0]
+        i.response.send_modal.assert_not_awaited()
+        view = i.response.send_message.await_args.kwargs["view"]
+        assert i.response.send_message.await_args.kwargs["ephemeral"]
+        press = interaction()
+        await view.children[0].callback(press)
+        form = press.response.send_modal.await_args.args[0]
         fill(form)
         answer = interaction(kind=discord.InteractionType.modal_submit)
         await form.on_submit(answer)
         raw = b.servers.configure.call_args.args[3]
         assert (raw["DIFFICULTY"], raw["OPS"], raw["TYPE"]) == ("hard", "Steve", "PAPER")
+        assert "MAX_PLAYERS" not in raw  # that one is on the other page
+
+        press = interaction()
+        await view.children[1].callback(press)
+        form = press.response.send_modal.await_args.args[0]
+        fill(form, MAX_PLAYERS="7")
+        await form.on_submit(interaction(kind=discord.InteractionType.modal_submit))
+        raw = b.servers.configure.call_args.args[3]
+        assert raw["MAX_PLAYERS"] == "7" and "OPS" not in raw
         assert "Saved" in answer.edit_original_response.await_args.kwargs["content"]
 
     asyncio.run(go())
@@ -532,3 +552,35 @@ def test_backup_and_restore_commands(monkeypatch):
         assert "is up" in press.followup.send.await_args.args[0]
 
     asyncio.run(go())
+
+
+def watch(monkeypatch, b, statuses):
+    async def go():
+        monkeypatch.setattr(mod.asyncio, "sleep", AsyncMock())
+        b.servers.status_of.side_effect = [*statuses, *["running"] * 9]
+        i = interaction()
+        await b.announce_when_ready(i, SRV)
+        return i.followup.send.await_args.args[0]
+
+    return asyncio.run(go())
+
+
+def test_people_hear_why_a_game_does_not_start(monkeypatch):
+    b = make()
+    b.servers.trouble.return_value = "This mod is too old: 12."
+    b.servers.started_at.side_effect = [str(n) for n in range(20)]  # starts again and again
+    text = watch(monkeypatch, b, ["starting"] * 9)
+    assert "cannot start" in text and "too old: 12" in text
+    b.servers.shut_down.assert_called_once_with(SRV)
+
+    b = make()
+    b.servers.trouble.return_value = "Something from an old log."
+    assert "is up" in watch(monkeypatch, b, ["starting"] * 9)  # one long start is no trouble
+
+
+def test_mods_that_need_a_second_start(monkeypatch):
+    b = make()
+    b.servers.finish_first_start.side_effect = [True]
+    text = watch(monkeypatch, b, ["starting", "running", "running", "starting", "starting"])
+    assert "is up" in text and b.servers.status_of.call_count >= 7
+    b.servers.finish_first_start.assert_called_once()

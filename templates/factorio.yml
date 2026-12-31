@@ -15,7 +15,7 @@ files:
       "name": "{{NAME}}",
       "description": "",
       "tags": [],
-      "max_players": 0,
+      "max_players": {{MAX_PLAYERS}},
       "visibility": {"public": false, "lan": false},
       "username": "",
       "password": "",
@@ -58,3 +58,4 @@ options:
     label: Your Factorio username
     hint: Makes you admin in the game.
     match: '[A-Za-z0-9_.-]{1,60}'
+  MAX_PLAYERS: {label: 'Most players at once, 0 for no limit', default: 0, match: '\d{1,3}'}

@@ -21,6 +21,14 @@ files:
     Public=false
     Open=true
     Password={{PASSWORD}}
+    PVP={{PVP}}
+    MaxPlayers={{MAX_PLAYERS}}
+    PlayerSafehouse={{SAFEHOUSES}}
+    SleepAllowed={{SLEEP}}
+    UPnP=false
+# The game wants the number of a Workshop item and the name of the mod in it. The bot looks up
+# the names, and people can correct them under "More settings".
+mod_names: {from: WORKSHOP_IDS, to: MOD_IDS, as: '\{}'}
 options:
   PASSWORD:
     label: Password to join (optional)
@@ -31,12 +39,35 @@ options:
     match: '[A-Za-z0-9_.!-]{5,50}'
     required: true
   WORKSHOP_IDS:
-    label: Mods, links (optional)
-    hint: Paste Steam Workshop links or IDs. Fill in the next field too.
+    label: Mods (optional)
+    hint: Paste Steam Workshop links or IDs. Add the mods that a mod needs as well.
     links:
       '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': WORKSHOP_IDS
     join: ;
+  SERVERPRESET:
+    label: Difficulty
+    hint: Only counts for a new world.
+    choices:
+      Apocalypse: Apocalypse (normal)
+      Outbreak: Outbreak
+      Rising: Rising
+      SixMonthsLater: Six months later
+      Extinction: Extinction
+  PVP:
+    label: Players can hurt each other
+    choices: {true: 'Yes', false: 'No'}
   MOD_IDS:
-    label: Mods, their Mod IDs (optional)
-    hint: 'At the bottom of the same pages. Put ; in between.'
-    match: '[^\x00-\x1f"]{1,1000}'
+    label: Names of the mods (Mod IDs)
+    hint: The bot fills this in from the mods' pages. Correct it if a mod does not load.
+    match: '[^\x00-\x1f"]{1,4000}'
+    more: true
+  MAX_PLAYERS: {label: Most players at once, default: 16, match: '[1-9]\d?', more: true}
+  SAFEHOUSES:
+    label: Players can claim safehouses
+    choices: {true: 'Yes', false: 'No'}
+    more: true
+  SLEEP:
+    label: Players can sleep
+    hint: Time only goes faster when everyone sleeps.
+    choices: {false: 'No', true: 'Yes'}
+    more: true
