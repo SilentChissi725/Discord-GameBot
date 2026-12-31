@@ -3,7 +3,7 @@ image: danixu86/project-zomboid-dedicated-server
 data: {/home/steam/Zomboid: world, /home/steam/pz-dedicated/steamapps/workshop: workshop}
 ports: 16261-16262
 protocols: [udp]
-memory: 10g
+memory: 11g
 cpus: 4
 ready_log: SERVER STARTED
 backup: {skip: [workshop]}   # mods; they are downloaded again if they are missing

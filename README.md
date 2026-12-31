@@ -54,7 +54,7 @@ What you choose there wins over the container settings and `config.yml`. `config
 
 ## Games and mods
 
-These games come with the bot and are updated with it: Minecraft (Paper or Vanilla), Minecraft with mods, CurseForge modpacks, Modrinth modpacks, and Vintage Story with mods.
+These games come with the bot and are updated with it: Minecraft (Paper or Vanilla), Minecraft with mods, CurseForge modpacks, Modrinth modpacks, Vintage Story with mods, and the nine [below](#more-games).
 
 ### Minecraft
 
@@ -78,12 +78,12 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 |---|---|---|---|---|
 | 7 Days to Die | `26900-26902` (TCP and UDP) | 12 GB | 17 GB | For players on Steam. Crossplay and anti-cheat can be turned on in the form |
 | Colony Survival | `27016` (TCP) | 6 GB | 1 GB | In the public list |
-| Conan Exiles | `7777-7778,27015` (UDP) | 16 GB | 5 GB | In the public list. Uses 10 GB or more even when empty |
+| Conan Exiles | `7777-7778,27015` (UDP) | 16 GB | 5 GB | In the public list. Uses 8 GB even when nobody plays |
 | Core Keeper | none | 6 GB | 1 GB | Friends join with the code that the bot shows. Works for players on Steam |
 | Factorio | `34197` (UDP) | 4 GB | 1 GB | |
-| Project Zomboid | `16261-16262` (UDP) | 10 GB | 8 GB | |
+| Project Zomboid | `16261-16262` (UDP) | 11 GB | 8 GB | |
 | RuneScape: Dragonwilds | `7777,8888` (UDP) | 8 GB | 9 GB | In the public list. The form asks for your Player ID, from the game's settings |
-| Space Engineers | `27016` (UDP) | 12 GB | 15 GB | In the public list. The first start takes 10 to 60 minutes |
+| Space Engineers | `27016` (UDP) | 12 GB | 15 GB | In the public list. The first start takes 10 to 60 minutes. The CPU needs AVX2 |
 | Valheim | `2456-2457` (UDP) | 6 GB | 7 GB | Mods with BepInEx and `/mod-upload` |
 
 - Games in the public list show your home IP address there, whatever tunnel you use, and the game cannot turn that off. That is why their password is required. Friends join with the address from the bot, not from that list.

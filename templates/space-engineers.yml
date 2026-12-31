@@ -57,7 +57,7 @@ options:
   SCENARIO:
     label: World
     hint: Only counts for a new world.
-    choices: [Star System]
+    choices: [Star System, Home System, Lone Survivor, Earth Planet, Mars Planet, Alien Planet, Crashed Red Ship, Green Station, Rival Platforms, Empty World]
   GAME_MODE:
     label: Game mode
     hint: Only counts for a new world.

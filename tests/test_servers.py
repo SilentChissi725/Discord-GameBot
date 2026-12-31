@@ -76,7 +76,6 @@ def wipe(client):
 @pytest.fixture
 def world(client, tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "STOP_SECONDS", 1)
-    monkeypatch.setattr("backups.STOP_SECONDS", 1)
     wipe(client)
     for name in ("gbtest-allowed", "gbtest-private"):
         client.containers.run("busybox:1", name=name, detach=True, tty=True, stdin_open=True)

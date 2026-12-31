@@ -14,7 +14,9 @@ ready_log: StartGame done
 # This server ignores the signal that Docker sends, so it is told to save and stop. Without a
 # password, the game only accepts such commands from inside its own container.
 before_stop:
-  - timeout 20 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081; sleep 1; echo saveworld >&3; sleep 4; echo shutdown >&3; sleep 1'
+  - >-
+    timeout 70 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081 || exit 1; sleep 1; echo saveworld >&3; sleep 3; echo shutdown >&3;
+    while pidof 7DaysToDieServer.x86_64 > /dev/null; do sleep 1; done'
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 294420
