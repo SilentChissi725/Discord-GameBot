@@ -1548,7 +1548,7 @@ class Servers:
             raise BotError(f"`{filename}` is too big when unpacked. Ask the admin to copy it into the server's folder.")
         roots = {(): filename[:-4]}
         if mods.unzip:
-            found = sorted({p[:-1] for p in files if p[-1].lower() == mods.unzip.lower()}, key=len)
+            found = sorted({p[:-1] for p in files if p[-1].lower() == mods.unzip.lower()}, key=lambda p: (len(p), p))
             roots = {}
             for root in found:
                 if not any(root[: len(r)] == r for r in roots):
