@@ -4,6 +4,7 @@ data:
   /serverdata/steamcmd: steamcmd
   /serverdata/serverfiles: server
   /serverdata/serverfiles/gamedata/savegames: world
+  /serverdata/serverfiles/gamedata/mods: mods
 port: 27016
 protocols: [tcp]
 same_ports: true
@@ -12,6 +13,12 @@ cpus: 3
 ready_log: '[MasterServer] Registered'
 before_stop:
   - bash -c 'kill -TERM $(pidof colonyserver.x86_64); sleep 2'
+mods:
+  folder: mods
+  files: [.zip]
+  unzip: modInfo.json
+  # The game only loads the mods that are switched on for the world. The bot does that.
+  names_in: {file: '/serverdata/serverfiles/gamedata/savegames/{{NAME}}/worldconfig.json', list: ModConfigEntries}
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 748090

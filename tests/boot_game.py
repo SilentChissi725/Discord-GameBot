@@ -34,6 +34,7 @@ LINKS = {  # real mods; only for looking at whether they arrive
     "project-zomboid": ("WORKSHOP_IDS", "https://steamcommunity.com/sharedfiles/filedetails/?id=3171167894&searchtext=", "damnlib"),
     "valheim": ("MODS", "https://thunderstore.io/c/valheim/p/ValheimModding/Jotunn/", "Loading [Jotunn"),
     "vintage-story": ("VS_MODS", "https://mods.vintagestory.at/carryon", "carryon"),
+    "core-keeper": ("MODS", "https://steamcommunity.com/sharedfiles/filedetails/?id=3673534326", "PlacementPlus"),
     "space-engineers": ("MODS", "https://steamcommunity.com/sharedfiles/filedetails/?id=514062285", "514062285"),
 }
 MODINFO = """<?xml version="1.0" encoding="UTF-8"?>
@@ -119,6 +120,20 @@ def upload(servers, key: str) -> str | None:
         pack = zipped({"Some pack/CiTestMod/ModInfo.xml": MODINFO, "Some pack/CiTestMod/Config/items.xml": "<configs/>"})
         say("Uploaded:", servers.save_mod("ci-test", 1, True, "pack.zip", pack))
         return "Loaded Mod: CiTestMod"
+    if key == "colony-survival":
+        about = [{"name": "CiTestMod", "version": "1.0.0", "compatibleversions": ["0.9.0"], "isoptional": True}]
+        say("Uploaded:", servers.save_mod("ci-test", 1, True, "pack.zip", zipped({"1929738051/modInfo.json": json.dumps(about)})))
+        return "CiTestMod"
+    if key == "dragonwilds":  # one of the game's own files under another name, because it has to be a real one
+        real = servers.folder / "ci-test/server/RSDragonwilds/Content/Paks/RSDragonwilds-LinuxServer.pak"
+        say("Uploaded:", servers.save_mod("ci-test", 1, True, "CiTestMod_P.pak", real.read_bytes()))
+        return "CiTestMod"
+    if key == "factorio":
+        log = (servers.folder / "ci-test/factorio-current.log").read_text("utf-8", "replace")
+        version = re.search(r"Factorio (\d+\.\d+)", log)[1]
+        about = {"name": "citest", "version": "1.0.0", "title": "Test", "author": "x", "factorio_version": version}
+        say("Uploaded:", servers.save_mod("ci-test", 1, True, "citest_1.0.0.zip", zipped({"citest_1.0.0/info.json": json.dumps(about)})))
+        return "citest"
     return None
 
 
@@ -252,7 +267,7 @@ def main() -> None:
             say(f"What the game says about the mod ({len(seen)} lines):\n" + "\n".join(seen[-12:]))
             if not seen:
                 problems.append("the mod did not arrive")
-            os.system(f"cat {root}/server/ConanSandbox/Mods/modlist.txt 2>/dev/null; grep -A8 '<Mods' -r {root}/world/Saves/ci-test/Sandbox_config.sbc 2>/dev/null; find {root} -path '*content*{expected}*' -maxdepth 9 | head -8")
+            os.system(f"cat {root}/server/ConanSandbox/Mods/modlist.txt 2>/dev/null; cat {root}/world/ci-test/worldconfig.json 2>/dev/null; ls -la {root}/mods 2>/dev/null; grep -A8 '<Mods' -r {root}/world/Saves/ci-test/Sandbox_config.sbc 2>/dev/null; find {root} -path '*content*{expected}*' -maxdepth 9 | head -8")
             say("Mods:", servers.mods("ci-test") if template.mods else "on the form")
         servers.stop("ci-test")
     say("PROBLEMS:", problems or "none")

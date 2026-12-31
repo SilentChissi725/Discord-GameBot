@@ -60,15 +60,16 @@ TEMPLATE_KEYS = {
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
     *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names"),
 }
-OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more"}
+OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more", "with_required"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
+DOWNLOAD_SECONDS = 20 * 60
 RESTART = {"Name": "unless-stopped"}
 LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWZabcdefghijkmnpqrstuvwz23456789"  # hard to misread
 BIGGEST_FILE = 5_000_000  # of the settings files that the bot changes
-FETCHED = ".from-thunderstore"  # which mods came from there, in the mods folder
+FETCHED = ".from-thunderstore"  # which mods came from the form, in the mods folder
 MOST_MOD_FILES, MOST_MOD_BYTES = 20_000, 2 * 1024**3  # in one .zip
 
 
@@ -112,6 +113,7 @@ class Option:
     images: dict[str, str]  # pattern for the value -> image to use instead
     links: dict[str, str]  # for lists: pattern for one line -> variable it goes into
     join: str = ","  # what the game wants between the items of a list
+    with_required: bool = False  # add what the Steam Workshop says that a mod needs
     more: bool = False  # on the second page of /settings, and not in /create
 
     def clean(self, value: str) -> str:
@@ -137,6 +139,10 @@ class Option:
             raise BotError(f"**{self.label}** does not look right. {self.hint}".strip())
         return value
 
+    def items(self, value: str) -> list[str]:
+        """The names or numbers in a list of links."""
+        return [x for text in self.env(value).values() for x in text.split(self.join) if x]
+
     def _link(self, item: str) -> tuple[str, str] | None:
         """Turns a pasted link into (variable, "name" or "name:version")."""
         for pattern, variable in self.links.items():
@@ -158,10 +164,13 @@ class ModFolder:
     folder: str
     files: tuple[str, ...]  # allowed endings
     unzip: str | None  # put the inside of a .zip in a folder: any, or only folders with this file
+    flat: bool  # the game wants the files themselves, without folders
     missing_list: str | None  # file in which the game lists mods to download by hand
     missing_folder: str | None
     thunderstore: str | None  # option with a list of mods to download from there
     leave_out: tuple[str, ...]  # packages that the image already has
+    workshop: tuple[str, str, str] | None  # option with Steam Workshop items, the game's number, steamcmd in the image
+    names_in: tuple[str, str] | None  # file of the game that lists the mods to load, and the list in it
 
 
 @dataclass(frozen=True)
@@ -170,6 +179,7 @@ class Template:
     label: str
     image: str
     data: dict[str, str]  # folder in the container -> subfolder of the server's folder
+    read_only: tuple[str, ...]  # folders in "data" that the image must not clear out
     ports: tuple[tuple[int, tuple[str, ...]], ...]  # inside the container: (port, protocols)
     port_pool: str
     memory: str
@@ -318,6 +328,7 @@ def _parse_option(key: str, o: dict) -> Option:
         links={str(k): str(v) for k, v in (o.get("links") or {}).items()},
         join=str(o.get("join") or ","),
         more=bool(o.get("more", False)),
+        with_required=bool(o.get("with_required", False)),
     )
     for pattern in (option.match, *option.images, *option.links):
         re.compile(pattern)
@@ -339,8 +350,10 @@ def _parse_template(key: str, t: dict) -> Template:
     if wrong := [k for k, o in options.items() if (o or {}).get("more") and o.get("required")]:
         raise ValueError(f"option {wrong[0]}: /create does not ask for it, so it cannot be required")
     data = t["data"]
+    read_only: tuple[str, ...] = ()
     if isinstance(data, dict):
-        folders = {str(d): str(name) for d, name in data.items()}
+        folders = {str(d): str(name).removesuffix(":ro") for d, name in data.items()}
+        read_only = tuple(str(d) for d, name in data.items() if str(name).endswith(":ro"))
         if any(not re.fullmatch(r"\w[\w.-]*", name) for name in folders.values()):
             raise ValueError("data folders need a plain name, without slashes")
     elif isinstance(data, list):  # several folders: each gets a subfolder with its own name
@@ -360,13 +373,18 @@ def _parse_template(key: str, t: dict) -> Template:
             folder=str(m["folder"]),
             files=tuple(str(f).lower() for f in m["files"]),
             unzip="" if m.get("unzip") is True else str(m["unzip"]) if m.get("unzip") else None,
+            flat=bool(m.get("flat", False)),
             missing_list=m.get("missing_list"),
             missing_folder=m.get("missing_folder"),
             thunderstore=str(m["thunderstore"]) if m.get("thunderstore") else None,
             leave_out=tuple(str(x) for x in m.get("leave_out") or []),
+            workshop=(str(w["from"]), str(int(w["app"])), str(w["steamcmd"])) if (w := m.get("workshop")) else None,
+            names_in=(str(n["file"]), str(n["list"])) if (n := m.get("names_in")) else None,
         )
+        if mods.names_in and not mods.unzip:
+            raise ValueError("mods: names_in needs unzip with the file that holds the mod's name")
         for part in (*mods.folder.split("/"), *filter(None, (mods.missing_list, mods.missing_folder))):
-            if not re.fullmatch(r"[\w-][\w.-]*", part):
+            if not re.fullmatch(r"[\w~-][\w.-]*", part):
                 raise ValueError(f"mods: '{part}' is not a folder. Write it like this: config/mods")
     secrets = tuple(str(name) for name in t.get("secrets") or [])
     if "DISCORD_TOKEN" in secrets:
@@ -404,6 +422,7 @@ def _parse_template(key: str, t: dict) -> Template:
         label=str(t.get("label", key)),
         image=str(t["image"]),
         data=folders,
+        read_only=read_only,
         ports=ports,
         port_pool=str(t.get("port_pool") or ""),
         memory=str(t["memory"]),
@@ -948,6 +967,7 @@ class Servers:
             if container.labels.get(f"{LABEL}managed") == "true":
                 container.update(restart_policy=RESTART)  # shut_down can have turned it off
                 self._edit_files(container)
+                self._list_mods(container)
             container.start()
             container.reload()
             # After a failed start, some Docker versions start the container without its ports,
@@ -1024,7 +1044,7 @@ class Servers:
     ) -> Server:
         """`raw` is the filled-in form. Without a port, the one with the fewest servers is used."""
         template = self.template(template_key)
-        values = self._with_mod_names(template, template.clean(raw or {}), {})
+        values = self._looked_up(template, template.clean(raw or {}), {})
         name = name.strip().lower().replace(" ", "-")
         if not NAME_RE.fullmatch(name):
             raise BotError("Names can use letters, numbers and dashes, 2 to 24 characters.")
@@ -1129,7 +1149,10 @@ class Servers:
             if not folder.exists():
                 folder.mkdir()
                 os.chown(folder, *t.owner)
-            volumes["/".join(filter(None, (self.host_folder, name, sub)))] = {"bind": inside, "mode": "rw"}
+            volumes["/".join(filter(None, (self.host_folder, name, sub)))] = {
+                "bind": inside,
+                "mode": "ro" if inside in t.read_only else "rw",
+            }
             above = [d for d in t.data if inside.startswith(f"{d.rstrip('/')}/")]
             if above:  # otherwise Docker makes the place for it as root, which the game cannot use
                 outer = max(above, key=len)
@@ -1231,6 +1254,51 @@ class Servers:
             if now != was:
                 yield name, list(parts[:-1]), parts[-1], now, t.owner
 
+    def _list_mods(self, container) -> None:
+        """For games that only load the mods that are switched on in a .json of the world."""
+        t = self.config.get().templates.get(container.labels.get(f"{LABEL}template"))
+        if not t or not t.mods or not t.mods.names_in:
+            return
+        name = container.labels[f"{LABEL}name"]
+        path, key = t.mods.names_in
+        parts = self._place(t, game_files.new_text(path, path, self._answers(t, name, json.loads(container.labels[f"{LABEL}options"]), ())))
+        try:
+            if not (self.folder / name).joinpath(*parts).is_file():
+                return
+            names = []
+            for folder in self._mod_folders(name, t):
+                with self._open_path(name, [*t.mods.folder.split("/"), folder], t.owner) as fd:
+                    file = next(f for f in os.listdir(fd) if f.lower() == t.mods.unzip.lower())
+                    about = json.loads((self._read_file(fd, file) or "{}").lstrip("\ufeff"))
+                about = about[0] if isinstance(about, list) and about else about
+                names.append(next(str(v) for k, v in about.items() if k.lower() == "name"))
+            with self._open_path(name, parts[:-1], t.owner) as fd:
+                now = json.loads((self._read_file(fd, parts[-1]) or "{}").lstrip("\ufeff"))
+                was = now.get(key) or []
+                listed = [e for e in was if e.get("ModName") in names]
+                have = {e.get("ModName") for e in listed}
+                listed += [{"ModName": n, "ModVersionLastKnown": "---", "Enabled": True} for n in names if n not in have]
+                if listed != was:
+                    text = json.dumps({**now, key: listed}, ensure_ascii=False)
+                    self._replace_file(fd, parts[-1], text.encode(), t.owner)
+        except (OSError, ValueError, AttributeError, StopIteration, BotError) as exc:
+            log.error("%s: could not switch on its mods: %s", container.name, exc)
+
+    def _mod_folders(self, name: str, t: Template) -> list[str]:
+        """Folders with a mod in them. The game can have others next to them, which are not listed."""
+        found = []
+        with self._open_path(name, t.mods.folder.split("/"), t.owner) as fd:
+            for folder in sorted(os.listdir(fd)):
+                if folder.startswith(".") or not _is_folder(folder, fd):
+                    continue
+                inside = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    if not t.mods.unzip or t.mods.unzip.lower() in map(str.lower, os.listdir(inside)):
+                        found.append(folder)
+                finally:
+                    os.close(inside)
+        return found
+
     def _edit_files(self, container, before: dict[str, str] | None = None) -> None:
         try:
             for name, folders, file, text, owner in self._edits(container, before):
@@ -1315,7 +1383,7 @@ class Servers:
     def configure(self, name: str, user_id: int, is_admin: bool, raw: dict[str, str]) -> Server:
         """Builds the container again with new settings. The world, port and owner stay."""
         server, template, stored = self.current_settings(name, user_id, is_admin)
-        values = self._with_mod_names(template, template.clean(raw, stored), stored)
+        values = self._looked_up(template, template.clean(raw, stored), stored)
         self._pull(template.image_for(values))
         with self._downloaded(template, values, server.name) as mods, self._lock:
             server, template, _ = self.current_settings(name, user_id, is_admin)
@@ -1418,9 +1486,9 @@ class Servers:
         server, mods = self._mods_of(name)
         with self._open_folder(server, mods.folder) as fd:
             found = [f for f in os.listdir(fd) if f.lower().endswith(mods.files) and not f.startswith(".")]
-            if mods.unzip is not None:
-                found += [f for f in os.listdir(fd) if not f.startswith(".") and _is_folder(f, fd)]
-            return sorted(set(found), key=str.lower)
+        if mods.unzip is not None:
+            found += self._mod_folders(server.name, self.config.get().templates[server.template])
+        return sorted(set(found), key=str.lower)
 
     def missing_mods(self, server: Server) -> list[tuple[str, str]]:
         """(file, download page) of the mods that the game says it cannot download itself."""
@@ -1445,11 +1513,11 @@ class Servers:
     def save_mod(self, name: str, user_id: int, is_admin: bool, filename: str, content: bytes) -> str:
         server, mods = self._mods_of(name, user_id, is_admin)
         filename = re.sub(r"[^\w .+()\[\]'!&,-]", "_", filename).strip(" .")[-120:]
-        magic = b"MZ" if filename.lower().endswith(".dll") else b"PK"
+        magic = {".zip": b"PK", ".jar": b"PK", ".dll": b"MZ"}.get(Path(filename).suffix.lower(), b"")
         if not filename.lower().endswith(mods.files) or not content.startswith(magic):
             raise BotError(f"`{filename}` is not a mod file. This game uses {' or '.join(mods.files)}.")
         folder = mods.folder
-        if mods.unzip is not None and filename.lower().endswith(".zip"):
+        if (mods.unzip is not None or mods.flat) and filename.lower().endswith(".zip"):
             return self._unzip(server.name, self.config.get().templates[server.template], filename, io.BytesIO(content))
 
         def plain(text: str) -> str:  # Discord changes some characters in file names
@@ -1467,9 +1535,26 @@ class Servers:
         try:
             with self._open_path(name, t.mods.folder.split("/"), t.owner) as fd:
                 found = json.loads(self._read_file(fd, FETCHED) or "{}")
-                return {k: v for k, v in found.items() if re.fullmatch(r"\w+-\w+", k) and _is_folder(k, fd)}
+                return {k: v for k, v in found.items() if re.fullmatch(r"\w+-\w+", k, re.ASCII) and _is_folder(k, fd)}
         except (OSError, ValueError, AttributeError):
             return {}
+
+    def _looked_up(self, t: Template, values: dict[str, str], stored: dict[str, str]) -> dict[str, str]:
+        return self._with_mod_names(t, self._with_required(t, values, stored), stored)
+
+    @staticmethod
+    def _with_required(t: Template, values: dict[str, str], stored: dict[str, str]) -> dict[str, str]:
+        """Puts the mods that new Workshop items need on the form too, before the ones that need them."""
+        for option in t.options:
+            if not option.with_required or not values.get(option.key):
+                continue
+            now, had = option.items(values[option.key]), option.items(stored.get(option.key, ""))
+            ordered = []
+            for item in now:
+                ordered += [x for x in ([item] if item in had else steam.required([item])) if x not in ordered]
+            if ordered != now:
+                values = {**values, option.key: "\n".join(ordered)}
+        return values
 
     @staticmethod
     def _with_mod_names(t: Template, values: dict[str, str], stored: dict[str, str]) -> dict[str, str]:
@@ -1480,10 +1565,7 @@ class Servers:
         source, target, form = t.mod_names
         option = next(o for o in t.options if o.key == source)
 
-        def items(found: dict[str, str]) -> list[str]:
-            return [x for text in option.env(found.get(source, "")).values() for x in text.split(option.join) if x]
-
-        now, had = items(values), items(stored)
+        now, had = option.items(values.get(source, "")), option.items(stored.get(source, ""))
         changed = [x for x in dict.fromkeys(now + had) if (x in now) != (x in had)]
         found = steam.mod_ids(changed)
         names = [x.strip() for x in values.get(target, "").split(";") if x.strip()]
@@ -1498,12 +1580,17 @@ class Servers:
     @contextlib.contextmanager
     def _downloaded(self, t: Template, values: dict[str, str], name: str | None = None):
         """Downloads the mods on the form that the server does not have yet. This can take a
-        while, so it is done before anyone else has to wait. Gives title -> (version, file)."""
+        while, so it is done before anyone else has to wait. Gives title -> (version, .zip or folder)."""
+        if t.mods and t.mods.workshop:
+            option = next(o for o in t.options if o.key == t.mods.workshop[0])
+            with self._from_workshop(t, option.items(values.get(option.key, "")), self._fetched(t, name) if name else {}) as ready:
+                yield ready
+            return
         option = next((o for o in t.options if t.mods and o.key == t.mods.thunderstore), None)
         if option is None:
             yield None
             return
-        wanted = [x for text in option.env(values.get(option.key, "")).values() for x in text.split(option.join) if x]
+        wanted = option.items(values.get(option.key, ""))
         had = self._fetched(t, name) if name else {}
         with contextlib.ExitStack() as files:
             ready = {}
@@ -1518,13 +1605,83 @@ class Servers:
                 raise BotError(str(exc)) from exc
             yield ready
 
+    @contextlib.contextmanager
+    def _from_workshop(self, t: Template, items: list[str], had: dict[str, str]):
+        """For games that cannot do this themselves. Runs steamcmd from the game's own image."""
+        _, app, steamcmd = t.mods.workshop
+        about = steam.about(items)
+        if gone := [x for x in items if x not in about]:
+            raise BotError(f"Steam does not know the Workshop item {', '.join(gone)}, or does not answer. Try again later.")
+        needed = [x for x in items if had.get(about[x][0]) != about[x][1]]
+        work = self.folder / "_downloads" / randomness.token_hex(8)
+        try:
+            if needed:
+                work.mkdir(parents=True)
+                orders = [a for x in needed for a in ("+workshop_download_item", app, x)]
+                output = self._helper(
+                    t.image,
+                    [steamcmd, "+force_install_dir", "/work", "+login", "anonymous", *orders, "+quit"],
+                    {f"{self.host_folder}/_downloads/{work.name}": {"bind": "/work", "mode": "rw"}},
+                )
+            ready = {}
+            for item in items:
+                title, version = about[item]
+                folder = work / "steamapps" / "workshop" / "content" / app / item if item in needed else None
+                if folder and not folder.is_dir():
+                    log.error("Steam did not give Workshop item %s: %s", item, output[-1500:])
+                    raise BotError(f"Steam did not give the mod {title.rpartition('-')[0]} ({item}). Is it a mod for this game?")
+                ready[title] = (version, folder)
+            yield ready
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _helper(self, image: str, command: list[str], volumes: dict) -> str:
+        container = self.client.containers.run(
+            image,
+            command[1:],
+            entrypoint=command[0],
+            detach=True,
+            user="0:0",
+            environment={"HOME": "/tmp"},
+            volumes=volumes,
+            cap_drop=["NET_RAW"],
+            security_opt=["no-new-privileges:true"],
+            nano_cpus=2_000_000_000,
+            mem_limit="1g",
+            pids_limit=512,
+            labels={f"{LABEL}helper": "true", f"{LABEL}self": "false"},
+        )
+        try:
+            deadline = time.monotonic() + DOWNLOAD_SECONDS
+            while container.status != "exited":
+                if time.monotonic() > deadline:
+                    raise BotError("Steam took too long. Try again later.")
+                time.sleep(0.5)
+                container.reload()
+            return container.logs(tail=200).decode("utf-8", "replace")
+        finally:
+            container.remove(force=True)
+
+    def _put_folder(self, name: str, t: Template, title: str, folder: Path) -> None:
+        """Moves a downloaded mod to its place."""
+        for path in [folder, *folder.rglob("*")]:
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise BotError(f"The mod {title} holds something that is not allowed in a mod.")
+            os.chown(path, *t.owner, follow_symlinks=False)
+            path.chmod(0o775 if path.is_dir() else 0o664)
+        with self._open_path(name, t.mods.folder.split("/"), t.owner) as fd:
+            shutil.rmtree(title, ignore_errors=True, dir_fd=fd)
+            os.rename(folder, title, dst_dir_fd=fd)
+
     def _install_mods(self, t: Template, name: str, ready: dict | None) -> None:
         """Mods that people uploaded by hand are left alone."""
         had = self._fetched(t, name) if ready is not None else {}
         if not ready and not had:
             return
         for title, (_, file) in ready.items():
-            if file:
+            if isinstance(file, Path):
+                self._put_folder(name, t, title, file)
+            elif file:
                 self._unzip(name, t, f"{title}.zip", file)
         with self._open_path(name, t.mods.folder.split("/"), t.owner) as fd:
             for title in had.keys() - ready.keys():
@@ -1543,6 +1700,10 @@ class Servers:
             link = stat.S_ISLNK(info.external_attr >> 16)
             if link or info.flag_bits & 1 or any(p in ("", ".", "..") or re.search(r"[\x00-\x1f:]", p) for p in parts):
                 raise BotError(f"`{filename}` holds something that is not allowed in a mod.")
+        if mods.flat:  # only the files that the game uses, next to each other
+            files = {p[-1:]: i for p, i in files.items() if p[-1].lower().endswith(mods.files) and not p[-1].lower().endswith(".zip")}
+            if not files:
+                raise BotError(f"`{filename}` is not a mod for this game: there are no {', '.join(x for x in mods.files if x != '.zip')} files in it.")
         size = sum(i.file_size for i in files.values())
         if len(files) > MOST_MOD_FILES or size > MOST_MOD_BYTES or size > shutil.disk_usage(self.folder).free / 2:
             raise BotError(f"`{filename}` is too big when unpacked. Ask the admin to copy it into the server's folder.")
@@ -1557,6 +1718,14 @@ class Servers:
                 raise BotError(f"`{filename}` is not a mod for this game: there is no `{mods.unzip}` in it.")
         top = mods.folder.split("/")
         done = []
+        if mods.flat:
+            with self._open_path(name, top, owner) as fd:
+                for (last,), info in files.items():
+                    last = re.sub(r"[^\w .+()\[\]'!&,-]", "_", last)
+                    self._unpack_file(filename, pack, info, fd, ".upload", owner)
+                    os.rename(".upload", last, src_dir_fd=fd, dst_dir_fd=fd)
+                    done.append(last)
+            return ", ".join(done)
         for root, title in roots.items():
             title = re.sub(r"[^\w .+()\[\]'!&,-]", "_", title).strip(" .")[:80] or "mod"
             with self._open_path(name, top, owner) as fd:
@@ -1566,19 +1735,25 @@ class Servers:
                     continue
                 *folders, last = parts[len(root) :]
                 with self._open_path(name, [*top, ".unzip", *folders], owner) as fd:
-                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                    try:
-                        with pack.open(info) as source, open(os.open(last, flags, 0o664, dir_fd=fd), "wb") as target:
-                            os.fchown(target.fileno(), *owner)
-                            shutil.copyfileobj(source, target)
-                    except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error) as exc:
-                        raise BotError(f"`{filename}` is damaged.") from exc
+                    self._unpack_file(filename, pack, info, fd, last, owner)
             with self._open_path(name, top, owner) as fd:
                 with contextlib.suppress(FileNotFoundError):
                     shutil.rmtree(title, dir_fd=fd)
                 os.rename(".unzip", title, src_dir_fd=fd, dst_dir_fd=fd)
             done.append(title)
         return ", ".join(done)
+
+    @staticmethod
+    def _unpack_file(filename: str, pack: zipfile.ZipFile, info: zipfile.ZipInfo, fd: int, name: str, owner: tuple[int, int]) -> None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=fd)
+        try:
+            with pack.open(info) as source, open(os.open(name, flags, 0o664, dir_fd=fd), "wb") as target:
+                os.fchown(target.fileno(), *owner)
+                shutil.copyfileobj(source, target)
+        except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error) as exc:
+            raise BotError(f"`{filename}` is damaged.") from exc
 
     def remove_mod(self, name: str, user_id: int, is_admin: bool, filename: str) -> str:
         server, mods = self._mods_of(name, user_id, is_admin)

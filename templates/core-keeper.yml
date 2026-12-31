@@ -2,11 +2,20 @@
 
 label: Core Keeper
 image: escaping/core-keeper-dedicated
-data: {/home/steam/core-keeper-data: world, /home/steam/core-keeper-dedicated: server}
+data:
+  /home/steam/core-keeper-data: world
+  /home/steam/core-keeper-dedicated: server
+  # Read-only, because the image empties this folder at every start.
+  /home/steam/core-keeper-dedicated/CoreKeeperServer_Data/StreamingAssets/Mods: mods:ro
 join_code: GAME_ID
 memory: 6g
 cpus: 2
 ready_log: 'Started session with info:'
+mods:
+  folder: mods
+  files: [.zip]
+  unzip: ModManifest.json
+  workshop: {from: MODS, app: 1621690, steamcmd: /home/steam/steamcmd/steamcmd.sh}   # the bot downloads them
 backup: {skip: [server]}
 env: {WORLD_NAME: '{{NAME}}', PUID: 99, PGID: 100}
 options:
@@ -14,6 +23,12 @@ options:
     label: World
     hint: Only counts for a new world.
     choices: {0: Normal, 1: Hard, 2: Creative, 4: Casual}
+  MODS:
+    label: Mods (optional)
+    hint: Steam Workshop links or IDs. What they need comes along. Every player needs the same mods.
+    links:
+      '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': MODS
+    with_required: true
   MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
   WORLD_SEED:
     label: Seed (optional)

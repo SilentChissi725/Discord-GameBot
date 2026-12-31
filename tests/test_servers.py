@@ -20,6 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import game_files
 import servers as mod
+import steam
 from backups import Backups
 from servers import BotError, ConfigFile, PortBusy, Servers, parse_config
 from settings import Settings
@@ -1183,6 +1184,133 @@ def test_settings_in_a_token():
         assert found["world"] == world and found["server"] == {"AllowPvP": False}
 
 
+WORKSHOP = CONFIG + r"""
+  shop:
+    label: Game with a workshop
+    image: busybox:1
+    data: {/data: world, /data/inner/Mods: 'mods:ro'}
+    port: 7777
+    port_pool: small
+    memory: 64m
+    mods: {folder: mods, files: [.zip], unzip: Manifest.json, workshop: {from: MODS, app: 77, steamcmd: /bin/steam}}
+    options:
+      MODS: {label: Mods, links: {'(?:https://steam\.example/\?id=)?(\d{6})': MODS}, with_required: true}
+"""
+
+
+def test_mods_from_the_workshop(world, client, monkeypatch):
+    needs = {"111111": ["222222"], "222222": ["333333", "111111"]}
+    times = {"111111": 1, "222222": 1, "333333": 1, "444444": 1}
+    monkeypatch.setattr("steam._needs", lambda item: needs.get(item, []))
+    monkeypatch.setattr(
+        "steam._details",
+        lambda items: [{"publishedfileid": i, "result": 1, "title": f"Mod: {i[0]}!", "time_updated": times[i]} for i in items if i in times],
+    )
+    world.path.write_text(WORKSHOP)
+    s = world()
+    runs = []
+
+    def steamcmd(image, command, volumes):
+        (host, _), = volumes.items()
+        assert image == "busybox:1" and Path(host).parent == world.games / "_downloads"
+        wanted = [command[n + 2] for n, x in enumerate(command) if x == "+workshop_download_item"]
+        assert all(command[n + 1] == "77" for n, x in enumerate(command) if x == "+workshop_download_item")
+        runs.append(wanted)
+        for item in wanted:
+            if item != "444444":  # Steam refuses that one
+                folder = Path(host) / "steamapps/workshop/content/77" / item
+                folder.mkdir(parents=True)
+                (folder / "Manifest.json").write_text(str(times[item]))
+        return "log"
+
+    monkeypatch.setattr(s, "_helper", steamcmd)
+    made = s.create("shop", "one", ALICE, raw={"MODS": "https://steam.example/?id=111111"})
+    assert json.loads(made.values)["MODS"] == "333333\n222222\n111111"  # with what it needs, in order
+    assert s.mods("one") == ["Mod_1-111111", "Mod_2-222222", "Mod_3-333333"] and runs == [["333333", "222222", "111111"]]
+    path = world.games / "one/mods/Mod_1-111111/Manifest.json"
+    assert (path.stat().st_uid, path.stat().st_gid) == (99, 100) and not any((world.games / "_downloads").iterdir())
+    c = client.containers.get("GameBot-one")
+    assert c.exec_run("busybox rm -rf /data/inner/Mods").exit_code and len(s.mods("one")) == 3  # the image cannot empty it
+    assert c.exec_run("cat /data/inner/Mods/Mod_1-111111/Manifest.json").output == b"1"
+
+    times["222222"] = 2
+    changed = s.configure("one", ALICE, False, {"MODS": "222222\n111111"})  # 3 was taken off on purpose
+    assert json.loads(changed.values)["MODS"] == "222222\n111111" and runs[1:] == [["222222"]]
+    assert s.mods("one") == ["Mod_1-111111", "Mod_2-222222"]
+    for bad, why in (("444444", "did not give the mod Mod_4"), ("555555", "does not know")):
+        with pytest.raises(BotError, match=why):
+            s.configure("one", ALICE, False, {"MODS": f"111111\n{bad}"})
+    assert s.mods("one") == ["Mod_1-111111", "Mod_2-222222"] and s.find("one").running
+    assert not any((world.games / "_downloads").iterdir())
+
+
+def test_workshop_downloads_run_in_a_helper(world, client):
+    s = world()
+    folder = world.games / "_downloads/x"
+    folder.mkdir(parents=True)
+    output = s._helper("busybox:1", ["busybox", "touch", "/work/done"], {str(folder): {"bind": "/work", "mode": "rw"}})
+    assert output == "" and (folder / "done").exists() and helpers(client) == []
+
+
+def test_required_items_from_the_page(monkeypatch):
+    page = """<div class="requiredItemsContainer" id="RequiredItems">
+      <a href="https://steamcommunity.com/workshop/filedetails/?id=222222" target="_blank"><div class="requiredItem">B</div></a>
+      </div></div>  <!-- created by --> <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=999999">more by this author</a>"""
+    pages = {"111111": page, "222222": "nothing"}
+    monkeypatch.setattr("steam.urllib.request.urlopen", lambda r, timeout: Page(pages[r.full_url[-6:]].encode()))
+    assert steam.required(["111111", "222222"]) == ["222222", "111111"]
+
+
+SWITCHED = CONFIG + r"""
+  switched:
+    label: Game that wants mods switched on
+    image: busybox:1
+    data: /data
+    port: 7777
+    port_pool: small
+    memory: 64m
+    mods: {folder: mods, files: [.zip], unzip: modInfo.json, names_in: {file: '/data/{{NAME}}/world.json', list: Entries}}
+  flat:
+    label: Game that wants files
+    image: busybox:1
+    data: {/data: server, /data/Paks/~mods: mods}
+    port: 7778
+    port_pool: small
+    memory: 64m
+    mods: {folder: mods, files: [.pak, .zip], flat: true}
+"""
+
+
+def test_uploaded_mods_are_switched_on(world):
+    world.path.write_text(SWITCHED)
+    s = world()
+    s.create("switched", "one", ALICE)
+    s.save_mod("one", ALICE, True, "a.zip", zipped({"123/modInfo.json": '\ufeff[{"name": "First Mod"}]'}))
+    s.save_mod("one", ALICE, True, "b.zip", zipped({"modinfo.JSON": '{"Name": "Second"}'}))
+    s.restart("one")  # there is no world yet
+    file = world.games / "one/one/world.json"
+    file.parent.mkdir()
+    file.write_text('{"DisplayName": "é", "Entries": [{"ModName": "Second", "Enabled": false, "WorkshopID": 5}, {"ModName": "Gone"}]}')
+    s.restart("one")
+    first = {"ModName": "First Mod", "ModVersionLastKnown": "---", "Enabled": True}
+    second = {"ModName": "Second", "Enabled": False, "WorkshopID": 5}  # switched off by hand, so it stays off
+    assert json.loads(file.read_text()) == {"DisplayName": "é", "Entries": [second, first]}
+    s.remove_mod("one", ALICE, True, "123")
+    s.restart("one")
+    assert json.loads(file.read_text())["Entries"] == [second]
+
+
+def test_mods_without_folders(world):
+    world.path.write_text(SWITCHED)
+    s = world()
+    s.create("flat", "two", ALICE)
+    assert s.save_mod("two", ALICE, True, "m.zip", zipped({"a/b/x_P.pak": "1", "a/readme.txt": ""})) == "x_P.pak"
+    assert s.save_mod("two", ALICE, True, "y.pak", b"any") == "y.pak"
+    assert s.mods("two") == ["x_P.pak", "y.pak"] and (world.games / "two/mods/x_P.pak").read_text() == "1"
+    with pytest.raises(BotError, match="no .pak files"):
+        s.save_mod("two", ALICE, True, "m.zip", zipped({"dll/main.dll": ""}))
+
+
 class Page(io.BytesIO):
     status = 200
 
@@ -1200,6 +1328,7 @@ def test_zomboid_mod_names_are_looked_up(monkeypatch):
         return Page(json.dumps({"response": {"publishedfiledetails": found}}).encode())
 
     monkeypatch.setattr("steam.urllib.request.urlopen", answer)
+    monkeypatch.setattr("steam._needs", lambda item: [])
     t = parse_config(POOLS).templates["project-zomboid"]
     first = t.clean({"ADMINPASSWORD": "secret", "WORKSHOP_IDS": "111111\n333333"})
     first = Servers._with_mod_names(t, first, {})
