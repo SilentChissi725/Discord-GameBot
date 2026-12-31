@@ -210,6 +210,24 @@ def test_port_taken_outside_docker_cleans_up(world):
     world().create("fake", "one", ALICE)
 
 
+def test_never_runs_without_its_port(world):
+    """Docker 29 starts a container without its ports when the first try failed."""
+    import socket
+
+    s = world()
+    s.create("fake", "one", ALICE)
+    s.stop("one")
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", 39570))
+        sock.listen()
+        for _ in range(3):
+            with pytest.raises(BotError, match="port is being used"):
+                s.start("one")
+            assert not s.find("one").running
+    assert s.start("one") and s.find("one").running
+
+
 def test_ready_log(world, client):
     s = world()
     made = s.create("slow", "one", ALICE)

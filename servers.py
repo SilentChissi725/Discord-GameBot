@@ -32,6 +32,7 @@ PREFIX = "game-"
 BUILTIN = Path(__file__).with_name("templates.yml")
 LABEL = "gamebot."
 STOP_SECONDS = 90
+PORT_TAKEN = "Its port is being used by something else. Ask the admin."
 READY_LOG_SECONDS = 30 * 60  # after this, stop reading logs and assume it is up
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 
@@ -334,11 +335,19 @@ class Slot:
     running: str | None
 
 
+def _bindings(ports: dict | None) -> list[tuple[int, str]]:
+    """(port on Unraid, tcp or udp) from Docker's list of ports."""
+    return [
+        (int(b["HostPort"]), inside.partition("/")[2])
+        for inside, group in (ports or {}).items()
+        for b in group or []
+        if (b.get("HostPort") or "").isdigit()
+    ]
+
+
 def host_ports(container) -> frozenset[int]:
     """The ports a container claims on Unraid, also while it is stopped."""
-    bindings = (container.attrs["HostConfig"].get("PortBindings") or {}).values()
-    ports = (b.get("HostPort") or "" for group in bindings for b in group or [])
-    return frozenset(int(p) for p in ports if p.isdigit())
+    return frozenset(port for port, _ in _bindings(container.attrs["HostConfig"].get("PortBindings")))
 
 
 def find_host_folder(client: docker.DockerClient, inside: str) -> str:
@@ -509,12 +518,26 @@ class Servers:
         return server
 
     def _start(self, container_id: str) -> None:
+        container = self.client.containers.get(container_id)
+        wanted = set(_bindings(container.attrs["HostConfig"].get("PortBindings")))
+        for other in self.client.containers.list(ignore_removed=True):
+            if wanted & set(_bindings(other.attrs["NetworkSettings"].get("Ports"))):
+                log.error("%s cannot start: %s is using its port", container.name, other.name)
+                raise BotError(PORT_TAKEN)
         try:
-            self.client.containers.get(container_id).start()
+            container.start()
+            container.reload()
+            # After a failed start, newer Docker versions can start a container without its ports.
+            on_bridge = container.attrs["HostConfig"]["NetworkMode"] in ("default", "bridge")
+            if wanted and on_bridge and container.attrs["State"]["Running"]:
+                if not set(_bindings(container.attrs["NetworkSettings"].get("Ports"))):
+                    container.stop(timeout=10)
+                    log.error("%s started without its port, so it was stopped again", container.name)
+                    raise BotError(PORT_TAKEN)
         except APIError as exc:
             log.error("Docker could not start %s: %s", container_id[:12], exc)
             if "port is already allocated" in str(exc) or "address already in use" in str(exc):
-                raise BotError("Its port is being used by something else. Ask the admin.") from exc
+                raise BotError(PORT_TAKEN) from exc
             raise BotError("Docker could not start it. The admin can see why in the bot log.") from exc
 
     def _check_running_limit(self, leaving: Server | None = None) -> None:
