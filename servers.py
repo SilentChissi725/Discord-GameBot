@@ -1194,7 +1194,7 @@ class Servers:
         inside = max((d for d in t.data if path.startswith(f"{d.rstrip('/')}/")), key=len)
         return [*filter(None, [t.data[inside], *path[len(inside) :].split("/")])]
 
-    def _edits(self, container, before: dict[str, str] | None = None):
+    def _edits(self, container, before: dict[str, str] | None = None, missing: list | None = None):
         """Files of the game in which something has to change: (folders, file, new text, owner).
 
         Normally that is what was answered differently from `before`. Without it, only what the
@@ -1215,6 +1215,8 @@ class Servers:
             parts = tuple(self._place(t, game_files.new_text(path, path, answers)))
             if parts not in texts:
                 if not (self.folder / name).joinpath(*parts).is_file():
+                    if missing is not None:
+                        missing.append(path)
                     continue
                 with self._open_path(name, list(parts[:-1]), t.owner) as fd:
                     texts[parts] = (self._read_file(fd, parts[-1]) or "",) * 2
@@ -1241,7 +1243,8 @@ class Servers:
         """Some games only take their mods once the world exists. Then a second start is needed."""
         try:
             container = self.client.containers.get(server.container_id)
-            if not any(self._edits(container)):
+            missing: list[str] = []  # some games only write the world when they stop
+            if not any(self._edits(container, missing=missing)) and not missing:
                 return False
         except (OSError, BotError, NotFound):
             return False

@@ -1101,7 +1101,10 @@ def test_mod_lists_from_the_workshop(world, client):
     assert env_of(client, "GameBot-one")["IDS"] == "111111;222222;333333"
     cfg, sbc = world.games / "one/data/cfg.xml", world.games / "one/data/worlds/one.sbc"
     assert "<Mods><id>111111</id><id>222222</id><id>333333</id></Mods>" in cfg.read_text()
-    assert not sbc.exists()  # the game makes it at its first start
+    assert not sbc.exists()  # the game makes it when it stops for the first time
+    began = client.containers.get("GameBot-one").attrs["State"]["StartedAt"]
+    assert s.finish_first_start(s.find("one"))
+    assert client.containers.get("GameBot-one").attrs["State"]["StartedAt"] != began
     sbc.parent.mkdir()
     sbc.write_text("<w>\n<Mods />\n<Name>x</Name><Size>9</Size></w>")
     assert s.finish_first_start(s.find("one"))  # the world is there now, so it starts once more
