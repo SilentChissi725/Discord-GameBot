@@ -2,11 +2,13 @@
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
 import sys
 import time
+import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -925,16 +927,19 @@ def test_shipped_config_is_valid():
 def test_built_in_settings_files_are_valid(key):
     t = parse_config(POOLS).templates[key]
     for password in ("", "a-Password_1"):
-        values = {o.key: o.default or password for o in t.options}
+        values = {o.key: o.default or ("123456" if o.links and password else password) for o in t.options}
+        answers = Servers._answers(t, "my-world", values, tuple(p for p, _ in t.ports))
+        for _, put in t.edits.values():
+            ElementTree.fromstring(game_files.new_text("a", put, answers))
         for path, text in t.files.items():
-            made = game_files.new_text(path, text, {"NAME": "my-world", **values})
+            made = game_files.new_text(path, text, answers)
             assert "{{" not in made and "[[" not in made
             if path.endswith(".json"):
                 json.loads(made)
             elif made.startswith("<"):
                 ElementTree.fromstring(made)
         for value in t.env.values():
-            assert "{{" not in game_files.fill_env(value, {"NAME": "my-world", **values})
+            assert "{{" not in game_files.fill_env(value, answers)
     assert not t.ports or t.join_code is None
     if "public list" in str(t):  # strangers see these, so nobody may forget the password
         assert next(o for o in t.options if "PASSWORD" in o.key).required
@@ -1018,6 +1023,154 @@ def test_settings_files_follow_the_form(world, client):
     s.delete("one", ALICE, False)
     kept = next((world.games / "_deleted").iterdir())
     assert (kept / "world/cfg/Game.ini").exists() and not (kept / "server").exists()
+
+
+MODDED = FILES + r"""
+  modded:
+    label: Game with mods
+    image: busybox:1
+    data: {/data: data}
+    ports: 7777-7778,27015
+    same_ports: true
+    memory: 64m
+    env: {ARGS: "-port {{PORT}} -query {{PORT3}}", IDS: ""}
+    mods: {folder: data/sub/Mods, files: [.zip, .dll], unzip: Info.xml}
+    files:
+      /data/cfg.xml: |
+        <c>
+          <Port>{{PORT}}</Port>
+          <Mods>{{#IDS}}<id>{{.}}</id>{{/IDS}}</Mods>
+        </c>
+    edits:
+      /data/worlds/{{NAME}}.sbc:
+        find: '<Mods\s*/>|<Mods>.*?</Mods>'
+        put: '<Mods>{{#IDS}}<Mod>{{.}}</Mod>{{/IDS}}</Mods>'
+    options:
+      IDS:
+        label: Mods
+        links: {'(?:https://steam\.example/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': IDS}
+        join: ;
+"""
+
+
+def test_games_run_on_the_ports_of_their_address(world, client):
+    world.path.write_text(MODDED.replace('39571: ""', '39571: "", "39580-39582": row, "39590-39591,39599": mixed, "39600,39602,39604": loose'))
+    s = world()
+
+    def seen(name):
+        c = client.containers.get(f"GameBot-{name}")
+        inside = sorted((k.split("/")[0] for k in c.attrs["HostConfig"]["PortBindings"]), key=int)
+        return inside, env_of(client, f"GameBot-{name}")["ARGS"]
+
+    assert s.create("modded", "one", ALICE, port="39580").address == "row"
+    assert seen("one") == (["39580", "39581", "39582"], "-port 39580 -query 39582")
+    assert "<Port>39580</Port>" in (world.games / "one/data/cfg.xml").read_text()
+    s.create("modded", "two", ALICE, port="39590")
+    assert seen("two") == (["39590", "39591", "39599"], "-port 39590 -query 39599")
+    # The game uses "the next port", which this address does not have. So it keeps its own.
+    s.create("modded", "three", ALICE, port="39600")
+    assert seen("three") == (["7777", "7778", "27015"], "-port 7777 -query 27015")
+
+
+def test_a_server_from_before_moves_to_the_ports_of_its_address(world, client):
+    world.path.write_text(MODDED.replace("same_ports: true", "same_ports: false").replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE, port="39580")
+    cfg = world.games / "one/data/cfg.xml"
+    assert "<Port>7777</Port>" in cfg.read_text()
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row') + "\n")
+    s.configure("one", ALICE, False, {"IDS": ""})
+    assert "<Port>39580</Port>" in cfg.read_text()
+
+
+def test_mod_lists_from_the_workshop(world, client):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    links = "https://steam.example/?id=111111&searchtext=a b".replace(" b", "") + "\nhttps://steam.example/?x=1&id=222222 333333"
+    s.create("modded", "one", ALICE, raw={"IDS": links})
+    assert env_of(client, "GameBot-one")["IDS"] == "111111;222222;333333"
+    cfg, sbc = world.games / "one/data/cfg.xml", world.games / "one/data/worlds/one.sbc"
+    assert "<Mods><id>111111</id><id>222222</id><id>333333</id></Mods>" in cfg.read_text()
+    assert not sbc.exists()  # the game makes it at its first start
+    sbc.parent.mkdir()
+    sbc.write_text("<w>\n<Mods />\n<Name>x</Name></w>")
+    s.restart("one")
+    assert "<Mods><Mod>111111</Mod><Mod>222222</Mod><Mod>333333</Mod></Mods>\n<Name>x" in sbc.read_text()
+    s.configure("one", ALICE, False, {"IDS": ""})
+    assert "<Mods></Mods>" in sbc.read_text() and "<Mods></Mods>" in cfg.read_text()
+    sbc.write_text("<w><Mods>\n<Mod>by hand</Mod>\n</Mods></w>")
+    s.restart("one")
+    assert "by hand" in sbc.read_text()  # nothing on the form, so the admin's own list stays
+    sbc.unlink()
+    sbc.symlink_to("/etc/hostname")
+    s.configure("one", ALICE, False, {"IDS": "444444"})
+    assert sbc.is_symlink() and s.find("one").running
+    with pytest.raises(BotError, match="recognise"):
+        s.configure("one", ALICE, False, {"IDS": "https://evil.example/?id=111111"})
+
+
+def zipped(files, link=None):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+        if link:
+            info = zipfile.ZipInfo(link)
+            info.external_attr = 0o120777 << 16
+            z.writestr(info, "/etc/passwd")
+    return data.getvalue()
+
+
+def test_zipped_mods_are_unpacked(world):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    top = world.games / "one/data/sub/Mods"
+    pack = {"Pack 1.2/A/Info.xml": "a", "Pack 1.2/A/Config/x.xml": "x", "Pack 1.2/A/deep/Info.xml": "", "Pack 1.2/B/info.XML": "b", "Pack 1.2/readme.txt": ""}
+    assert s.save_mod("one", ALICE, True, "pack.zip", zipped(pack)) == "A, B"
+    assert (top / "A/Config/x.xml").read_text() == "x" and (top / "A/deep/Info.xml").exists()
+    assert not list(top.rglob("readme.txt")) and (top / "A/Config/x.xml").stat().st_uid == 99
+    assert s.save_mod("one", ALICE, True, "Solo.zip", zipped({"Info.xml": "1", "old.txt": ""})) == "Solo"
+    assert s.save_mod("one", ALICE, True, "Solo.zip", zipped({"Info.xml": "2"})) == "Solo"  # a new version
+    assert not (top / "Solo/old.txt").exists() and (top / "Solo/Info.xml").read_text() == "2"
+    assert s.save_mod("one", ALICE, True, "code.dll", b"MZ..") == "code.dll"
+    assert s.mods("one") == ["A", "B", "code.dll", "Solo"]
+    s.remove_mod("one", ALICE, True, "A")
+    s.remove_mod("one", ALICE, True, "code.dll")
+    assert s.mods("one") == ["B", "Solo"] and not (top / "A").exists()
+
+
+@pytest.mark.parametrize(
+    "content,why",
+    [
+        (zipped({"x.txt": ""}), "no `Info.xml`"),
+        (zipped({"../Info.xml": ""}), "not allowed"),
+        (zipped({"/etc/Info.xml": ""}), "not allowed"),
+        (zipped({"a/..\\..\\Info.xml": ""}), "not allowed"),
+        (zipped({"a/Info.xml": ""}, link="a/link"), "not allowed"),
+        (b"PK but not really", "damaged"),
+        (b"MZ", "not a mod file"),
+    ],
+)
+def test_bad_zips_change_nothing(world, content, why):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    with pytest.raises(BotError, match=why):
+        s.save_mod("one", ALICE, True, "m.zip", content)
+    assert s.mods("one") == []
+
+
+def test_zips_never_leave_the_server(world, tmp_path):
+    world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    outside = tmp_path / "outside"
+    (outside / "Mods").mkdir(parents=True)
+    (world.games / "one/data/sub").symlink_to(outside)
+    with pytest.raises(BotError, match="not usable"):
+        s.save_mod("one", ALICE, True, "m.zip", zipped({"Info.xml": ""}))
+    assert not list((outside / "Mods").iterdir())
 
 
 def test_games_are_told_to_save_before_every_stop(world, store):

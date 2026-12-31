@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       games: {description: "Games to try, with commas. Empty: all", default: ""}
+      address: {description: "Ports to use", default: "10001-10003"}
       minutes: {description: "How long a game may take to start", default: "90"}
 
 permissions:
@@ -53,7 +54,8 @@ jobs:
         env:
           GAME: ${{ matrix.game }}
           MINUTES: ${{ inputs.minutes || 90 }}
+          ADDRESS: ${{ inputs.address || '10001-10003' }}
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
-          sudo GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"
+          sudo ADDRESS="$ADDRESS" GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"

@@ -11,10 +11,11 @@ data:
   /home/steam/steamcmd: steamcmd
 port: 27016
 protocols: [udp]
+same_ports: true
 memory: 12g
 cpus: 4
 backup: {skip: [server, wine, steamcmd]}   # downloaded or made again if they are missing
-env: {GAME_PORT: 27016, SHUTDOWN_TIMEOUT: 80, PUID: 99, PGID: 100}
+env: {GAME_PORT: '{{PORT}}', SHUTDOWN_TIMEOUT: 80, PUID: 99, PGID: 100}
 files:
   /home/steam/se_config/SpaceEngineers-Dedicated.cfg: |
     <?xml version="1.0"?>
@@ -22,7 +23,7 @@ files:
       <SessionSettings>
         <GameMode>{{GAME_MODE}}</GameMode>
         <OnlineMode>PUBLIC</OnlineMode>
-        <MaxPlayers>{{MAX_PLAYERS}}</MaxPlayers>
+        <MaxPlayers>16</MaxPlayers>
         <AutoSaveInMinutes>5</AutoSaveInMinutes>
         <EnableSaving>true</EnableSaving>
         <MaxBackupSaves>5</MaxBackupSaves>
@@ -31,7 +32,7 @@ files:
       <PremadeCheckpointPath>Z:\home\steam\se_server\Content\CustomWorlds\{{SCENARIO}}</PremadeCheckpointPath>
       <IP>0.0.0.0</IP>
       <SteamPort>8766</SteamPort>
-      <ServerPort>27016</ServerPort>
+      <ServerPort>{{PORT}}</ServerPort>
       <Administrators>
         [[<unsignedLong>{{ADMIN}}</unsignedLong>]]
       </Administrators>
@@ -46,8 +47,14 @@ files:
       <ServerPasswordHash>{{PASSWORD:hash}}</ServerPasswordHash>
       <ServerPasswordSalt>{{PASSWORD:salt}}</ServerPasswordSalt>
       <RemoteApiEnabled>false</RemoteApiEnabled>
+      <Mods>{{#MODS}}<unsignedLong>{{.}}</unsignedLong>{{/MODS}}</Mods>
       <Plugins />
     </MyConfigDedicated>
+# After the first start, the list of mods is in the world.
+edits:
+  /home/steam/se_saves/Saves/{{NAME}}/Sandbox_config.sbc:
+    find: '<Mods\s*/>|<Mods>.*?</Mods>'
+    put: '<Mods>{{#MODS}}<ModItem FriendlyName="{{.}}"><Name>{{.}}.sbm</Name><PublishedFileId>{{.}}</PublishedFileId><PublishedServiceName>Steam</PublishedServiceName></ModItem>{{/MODS}}</Mods>'
 options:
   PASSWORD:
     label: Password to join
@@ -62,7 +69,11 @@ options:
     label: Game mode
     hint: Only counts for a new world.
     choices: {Survival: Survival, Creative: Creative}
-  MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  MODS:
+    label: Mods (optional)
+    hint: Paste Steam Workshop links or IDs. Add the mods that a mod needs as well.
+    links:
+      '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': MODS
   ADMIN:
     label: Your SteamID, to be admin (optional)
     hint: 17 numbers. steamid.io shows yours.

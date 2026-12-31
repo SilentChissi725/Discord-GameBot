@@ -5,14 +5,16 @@ image: ghcr.io/community-valheim-tools/valheim-server
 data: {/config: config, /opt/valheim: server}
 ports: 2456-2457
 protocols: [udp]
+same_ports: true
 memory: 6g
 cpus: 3
 ready_log: Game server connected
-mods: {folder: config/bepinex/plugins, files: [.dll]}
+mods: {folder: config/bepinex/plugins, files: [.dll, .zip], unzip: true}
 backup: {skip: [server]}     # the game itself; it is downloaded again if it is missing
 env:
   SERVER_NAME: '{{NAME}}'
   WORLD_NAME: '{{NAME}}'
+  SERVER_PORT: '{{PORT}}'
   SERVER_PUBLIC: false       # the public list would show your own IP address
   SERVER_ARGS: -preset {{PRESET}}
   BACKUPS: false             # the bot makes them

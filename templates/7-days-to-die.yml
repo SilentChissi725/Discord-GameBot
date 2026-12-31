@@ -8,6 +8,7 @@ data:
   /serverdata/serverfiles: server
   /serverdata/serverfiles/User: world
 ports: [26900/tcp, 26900/udp, 26901/udp, 26902/udp]
+same_ports: true
 memory: 12g
 cpus: 4
 ready_log: StartGame done
@@ -17,6 +18,7 @@ before_stop:
   - >-
     timeout 70 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081 || exit 1; sleep 1; echo saveworld >&3; sleep 3; echo shutdown >&3;
     while pidof 7DaysToDieServer.x86_64 > /dev/null; do sleep 1; done'
+mods: {folder: world/Mods, files: [.zip], unzip: ModInfo.xml}
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 294420
@@ -30,7 +32,7 @@ files:
     <ServerSettings>
       <property name="ServerName" value="{{NAME}}"/>
       <property name="ServerPassword" value="{{PASSWORD}}"/>
-      <property name="ServerPort" value="26900"/>
+      <property name="ServerPort" value="{{PORT}}"/>
       <property name="ServerVisibility" value="0"/>
       <property name="ServerDisabledNetworkProtocols" value="SteamNetworking"/>
       <property name="ServerMaxPlayerCount" value="{{MAX_PLAYERS}}"/>

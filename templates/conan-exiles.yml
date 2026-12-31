@@ -8,11 +8,16 @@ data:
   /serverdata/serverfiles/ConanSandbox/Saved: world
 ports: 7777-7778,27015
 protocols: [udp]
+same_ports: true
 memory: 16g
 cpus: 4
 ready_log: LogServerStats
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
-env: {GAME_ID: 443030, UID: 99, GID: 100}
+env:
+  GAME_ID: 443030
+  GAME_PARAMS: -Port={{PORT}} -QueryPort={{PORT3}}
+  UID: 99
+  GID: 100
 files:
   /serverdata/serverfiles/ConanSandbox/Saved/Config/LinuxServer/Engine.ini: |
     [OnlineSubsystem]
@@ -22,6 +27,8 @@ files:
     [ServerSettings]
     AdminPassword={{ADMIN_PASSWORD}}
     PVPEnabled={{PVP}}
+  # The image fills this in from the list of mods. Written here so that it is emptied too.
+  /serverdata/serverfiles/ConanSandbox/Mods/modlist.txt: '[[;{{WS_CONTENT}}]]'
 options:
   PASSWORD:
     label: Password to join
@@ -33,6 +40,12 @@ options:
     hint: Letters and numbers.
     match: '[A-Za-z0-9_.!-]{5,50}'
     required: true
+  WS_CONTENT:
+    label: Mods (optional)
+    hint: Paste Steam Workshop links or IDs, in the right order. Every player needs the same mods.
+    links:
+      '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': WS_CONTENT
+    join: ' '
   PVP:
     label: Players can hurt each other
     choices: {False: 'No', True: 'Yes'}

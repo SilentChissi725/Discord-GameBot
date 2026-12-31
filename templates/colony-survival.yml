@@ -6,6 +6,7 @@ data:
   /serverdata/serverfiles/gamedata/savegames: world
 port: 27016
 protocols: [tcp]
+same_ports: true
 memory: 6g
 cpus: 3
 ready_log: '[MasterServer] Registered'
@@ -17,7 +18,7 @@ env:
   SRV_NAME: '{{NAME}}'
   SRV_WORLDNAME: '{{NAME}}'
   SRV_NETTYPE: SteamOnline
-  GAME_PARAMS: +server.gameport 27016 +server.maxplayers {{MAX_PLAYERS}} +server.password {{PASSWORD}}
+  GAME_PARAMS: +server.gameport {{PORT}} +server.maxplayers {{MAX_PLAYERS}} +server.password {{PASSWORD}}
   UID: 99
   GID: 100
 options:

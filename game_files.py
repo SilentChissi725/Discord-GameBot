@@ -7,7 +7,8 @@ A game file can hold for example:
         ServerName={{NAME}}
         ServerPassword={{PASSWORD}}
 
-A part in [[double brackets]] is left out when a value in it is empty.
+A part in [[double brackets]] is left out when a value in it is empty. For a list, the part
+in {{#MODS}}<id>{{.}}</id>{{/MODS}} is repeated for every item.
 
 The file is written when the server is made. After that it belongs to the game and the
 admin: /settings only changes the lines whose answers changed.
@@ -23,6 +24,8 @@ import re
 from xml.sax.saxutils import escape
 
 PLACE = re.compile(r"\{\{(\w+)(?::(hash|salt))?\}\}")
+EACH = re.compile(r"\{\{#(\w+)\}\}(.*?)\{\{/\1\}\}", re.DOTALL)
+NAMES = re.compile(r"\{\{#?(\w+)(?::(?:hash|salt))?\}\}")
 OPTIONAL = re.compile(r"\[\[(.*?)\]\]")
 
 
@@ -43,7 +46,11 @@ def fill_env(text: str, values: dict[str, str]) -> str:
 
 
 def unknown_names(text: str, known: set[str]) -> list[str]:
-    return [m[1] for m in PLACE.finditer(text) if m[1] not in known]
+    return [name for name in names_in(text) if name not in known]
+
+
+def names_in(text: str) -> list[str]:
+    return [m[1] for m in NAMES.finditer(text)]
 
 
 class Filler:
@@ -67,7 +74,11 @@ class Filler:
         return self.quote(value)
 
     def fill(self, text: str) -> str:
-        return PLACE.sub(self._value, _drop_empty(text, self.values))
+        def each(found: re.Match) -> str:
+            items = filter(None, re.split(r"[\s,;]+", self.values[found[1]]))
+            return "".join(found[2].replace("{{.}}", self.quote(item)) for item in items)
+
+        return PLACE.sub(self._value, _drop_empty(EACH.sub(each, text), self.values))
 
 
 def new_text(path: str, text: str, values: dict[str, str]) -> str:
@@ -85,11 +96,11 @@ def changed_text(path: str, text: str, values: dict[str, str], before: dict[str,
     lines = now.replace("\r\n", "\n").split("\n")
 
     def find(line: str) -> int | None:
-        start = _squeeze(PLACE.split(line)[0]).replace("[[", "")
+        start = _squeeze(line.split("{{")[0]).replace("[[", "")
         return next((i for i, have in enumerate(lines) if start and _squeeze(have).startswith(start)), None)
 
     for number, line in enumerate(template):
-        names = [m[1] for m in PLACE.finditer(line)]
+        names = names_in(line)
         if all(values[n] == before.get(n) for n in names):
             continue
         filled = filler.fill(line)

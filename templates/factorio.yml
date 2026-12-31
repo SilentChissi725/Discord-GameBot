@@ -3,11 +3,12 @@ image: factoriotools/factorio:stable
 data: /factorio
 port: 34197
 protocols: [udp]
+same_ports: true
 memory: 4g
 cpus: 2
 ready_log: changing state from(CreatingGame) to(InGame)
 mods: {folder: mods, files: [.zip]}
-env: {PUID: 99, PGID: 100}
+env: {PORT: '{{PORT}}', PUID: 99, PGID: 100}
 files:
   /factorio/config/server-settings.json: |
     {
