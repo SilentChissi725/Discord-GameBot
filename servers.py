@@ -13,11 +13,12 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import stat
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -30,7 +31,22 @@ log = logging.getLogger("gamebot")
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,23}")
 PREFIX = "GameBot-"
-BUILTIN = Path(__file__).with_name("templates.yml")
+BUILTIN = Path(__file__).with_name("templates")
+BUILT_IN_NOTE = """These games come with the bot. This folder is written again at every start, so changes
+here are lost.
+
+To add a game: copy _example.yml to the folder above this one, name it after the game and
+fill it in.
+
+To change a built-in game: make a file with the same name in the folder above, holding only
+what should be different, for example "memory: 9g". The rest stays up to date by itself.
+"""
+ALL_PORTS = "*"  # the port pool of games that do not name one
+TEMPLATE_KEYS = {
+    *("label", "image", "data", "port", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
+    *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
+}
+OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
 LONG_AGO_SECONDS = 30 * 60
@@ -39,6 +55,10 @@ UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
 
 class BotError(Exception):
     """A problem whose text is safe to show in Discord."""
+
+
+class NoSuchPool(ValueError):
+    pass
 
 
 class PortTaken(BotError):
@@ -160,6 +180,7 @@ class Config:
     mod_uploads: str  # admins, owners or nobody
     backup_hours: float  # 0 = only by hand
     backup_keep: int
+    problems: dict[str, str]  # game file -> what is wrong with it
 
 
 def _text(value) -> str:
@@ -177,7 +198,13 @@ def _merge(base: dict, changes: dict) -> dict:
     return merged
 
 
+def _check_keys(where: str, given: dict, known: set[str]) -> None:
+    if unknown := [k for k in given if k not in known]:
+        raise ValueError(f"{where}'{unknown[0]}' is not a setting. Is it spelled right?")
+
+
 def _parse_option(key: str, o: dict) -> Option:
+    _check_keys(f"option {key}: ", o, OPTION_KEYS)
     choices = o.get("choices") or {}
     if isinstance(choices, list):
         choices = {c: c for c in choices}
@@ -204,25 +231,28 @@ def _parse_option(key: str, o: dict) -> Option:
 
 
 def _parse_template(key: str, t: dict) -> Template:
+    _check_keys("", t, TEMPLATE_KEYS)
     options = dict(t.get("options") or {})
     if t.get("player_env"):  # from the first version of the bot
         options.setdefault(
             t["player_env"], {"label": "Your Minecraft username", "match": "[A-Za-z0-9_]{3,16}"}
         )
     if len(options) > 5:
-        raise ValueError(f"template {key}: Discord forms hold 5 options at most")
+        raise ValueError("Discord forms hold 5 options at most")
     data = t["data"]
     if isinstance(data, list):  # several folders: each gets a subfolder with its own name
         folders = {str(d): str(d).rstrip("/").rpartition("/")[2] for d in data}
     else:
         folders = {str(data): ""}
     if any(not d.startswith("/") or not d.strip("/") or ".." in d for d in folders):
-        raise ValueError(f"template {key}: data must be a folder inside the container")
+        raise ValueError("data must be a folder inside the container")
     if len(set(folders.values())) != len(folders):
-        raise ValueError(f"template {key}: the data folders need different names")
+        raise ValueError("the data folders need different names")
+    if not str(t["port"]).isdigit():
+        raise ValueError("port has to be one number. Games that need several ports are not supported yet")
     protocols = tuple(t.get("protocols") or ["tcp"])
     if not set(protocols) <= {"tcp", "udp"}:
-        raise ValueError(f"template {key}: protocols can only be tcp and udp")
+        raise ValueError("protocols can only be tcp and udp")
     docker.utils.parse_bytes(str(t["memory"]))
     mods = None
     if t.get("mods"):
@@ -235,14 +265,14 @@ def _parse_template(key: str, t: dict) -> Template:
         )
         for part in filter(None, (mods.folder, mods.missing_list, mods.missing_folder)):
             if not re.fullmatch(r"[\w-][\w.-]*", part):
-                raise ValueError(f"template {key}: '{part}' has to be a single name, without slashes")
+                raise ValueError(f"'{part}' has to be a single name, without slashes")
     secrets = tuple(str(name) for name in t.get("secrets") or [])
     if "DISCORD_TOKEN" in secrets:
-        raise ValueError(f"template {key}: the Discord token never goes into a game server")
+        raise ValueError("the Discord token never goes into a game server")
     backup = t.get("backup") or {}
     skip = tuple(str(f) for f in backup.get("skip") or [])
     if any("/" in f for f in skip):
-        raise ValueError(f"template {key}: folders to skip in backups are names without slashes")
+        raise ValueError("folders to skip in backups are names without slashes")
     return Template(
         key=key,
         label=str(t.get("label", key)),
@@ -250,7 +280,7 @@ def _parse_template(key: str, t: dict) -> Template:
         data=folders,
         port=int(t["port"]),
         protocols=protocols,
-        port_pool=str(t["port_pool"]),
+        port_pool=str(t.get("port_pool") or ""),
         memory=str(t["memory"]),
         cpus=float(t.get("cpus", 2)),
         env={str(k): _text(v) for k, v in (t.get("env") or {}).items()},
@@ -266,9 +296,43 @@ def _parse_template(key: str, t: dict) -> Template:
     )
 
 
-def parse_config(text: str, chosen: dict | None = None) -> Config:
-    """`chosen` is what /setup saved. It replaces those parts of config.yml."""
-    chosen = chosen or {}
+def _why(exc: Exception) -> str:
+    """A mistake in a file, in words that help to find it."""
+    if isinstance(exc, yaml.MarkedYAMLError) and exc.problem_mark:
+        return f"line {exc.problem_mark.line + 1}: {exc.problem}"
+    if isinstance(exc, KeyError):
+        return f"{exc.args[0]} is missing"
+    return str(exc)
+
+
+MISTAKES = (KeyError, yaml.YAMLError, AttributeError, TypeError, ValueError, re.error, DockerException)
+
+
+def _layer(base: dict, t: dict) -> dict:
+    """With an image it is a complete game of its own. Without, it changes the one below."""
+    return t if "image" in t else _merge(base, t)
+
+
+def read_games(folder: Path) -> dict[str, str]:
+    """One game per file, named after the file. Those starting with _ or . are left out."""
+    if not folder.is_dir():
+        return {}
+    files = (f for f in folder.iterdir() if f.suffix in (".yml", ".yaml") and f.name[0] not in "_." and f.is_file())
+    return {f.name: f.read_text("utf-8", "replace") for f in sorted(files)}
+
+
+def parse_config(
+    text: str,
+    chosen: dict | None = None,
+    files: dict[str, str] | None = None,
+    previous: dict[str, Template] | None = None,
+) -> Config:
+    """`chosen` is what /setup saved. It replaces those parts of config.yml.
+
+    `files` are the owner's game files. A mistake in one of them only affects that game:
+    it keeps working as in `previous`, and the mistake ends up in Config.problems.
+    """
+    chosen, previous = chosen or {}, previous or {}
     try:
         raw = yaml.safe_load(text) or {}
         pools = {
@@ -291,49 +355,123 @@ def parse_config(text: str, chosen: dict | None = None) -> Config:
         if backup_hours < 0 or backup_keep < 1:
             raise ValueError("backups: every_hours must be 0 or more, and keep 1 or more")
 
-        builtin = yaml.safe_load(BUILTIN.read_text("utf-8"))
+        if "ports" in chosen:  # the same ports for every game
+            all_ports = {int(p): a for p, a in chosen["ports"].items()}
+            pools = dict.fromkeys(pools, all_ports)
+        else:
+            all_ports = {}
+            for pool in pools.values():
+                for port, address in pool.items():
+                    all_ports[port] = all_ports.get(port) or address
+
+        def finish(key: str, t: dict) -> Template | None:
+            if t.get("enabled", True) is False:
+                return None
+            template = _parse_template(key, t)
+            pool = template.port_pool
+            if "ports" in chosen or not pool:
+                pool = pool or (key if key in pools else ALL_PORTS)
+                pools.setdefault(pool, all_ports)
+            if pool not in pools:
+                raise NoSuchPool(f"there is no port_pool '{pool}' in config.yml. Leave port_pool out to use every port")
+            return replace(template, port_pool=pool)
+
+        problems: dict[str, str] = {}
+        built_in = {name.rpartition(".")[0]: yaml.safe_load(t) for name, t in read_games(BUILTIN).items()}
+        layers = dict(built_in)
+        broken: dict[str, str] = {}
+        from_file: dict[str, str] = {}
+        for name, content in (files or {}).items():
+            key = name.rpartition(".")[0]
+            try:
+                if not re.fullmatch(r"[A-Za-z0-9][\w-]{0,60}", key):
+                    raise ValueError("use only letters, numbers, - and _ in the file name")
+                if key in from_file:
+                    raise ValueError(f"{from_file[key]} has the same name")
+                t = yaml.safe_load(content) or {}
+                if not isinstance(t, dict):
+                    raise ValueError("this is not a list of settings")
+                layers[key] = _layer(built_in.get(key, {}), t)
+                from_file[key] = name
+            except MISTAKES as exc:
+                problems[name] = _why(exc)
+                broken[key] = name
         own = {str(k): v for k, v in (raw.get("templates") or {}).items()}
+
         templates = {}
-        for key in [*builtin, *(k for k in own if k not in builtin)]:
+        for key in dict.fromkeys([*layers, *broken, *own]):
             if own.get(key) is False:
                 continue
-            t = own.get(key) or {}
-            if "image" not in t:  # with an image it is a complete game of its own
-                t = _merge(builtin.get(key, {}), t)
-            template = _parse_template(key, t)
-            if "ports" in chosen:
-                pools[template.port_pool] = {int(p): a for p, a in chosen["ports"].items()}
-            if template.port_pool in pools:
+            if key in broken:
+                if key in previous:
+                    templates[key] = previous[key]
+                continue
+            t = _layer(layers.get(key, {}), own.get(key) or {})
+            try:
+                template = finish(key, t)
+            except MISTAKES as exc:
+                if isinstance(exc, NoSuchPool) and key not in from_file and key not in own:
+                    continue  # a built-in game without a port list is simply not offered
+                if key not in from_file or key in own:
+                    raise ValueError(f"template {key}: {_why(exc)}") from exc
+                problems[from_file[key]] = _why(exc)
+                template = previous.get(key)
+            if template:
                 templates[key] = template
-            elif key in own:
-                raise ValueError(f"template {key}: port_pool '{template.port_pool}' does not exist")
-            # A built-in game without a port list is simply not offered.
-    except KeyError as exc:
-        raise ValueError(f"missing setting: {exc}") from exc
-    except (yaml.YAMLError, AttributeError, TypeError, re.error, DockerException) as exc:
-        raise ValueError(f"not a valid config: {exc}") from exc
-    return Config(templates, pools, existing, share_ports, mod_uploads, backup_hours, backup_keep)
+    except MISTAKES as exc:
+        raise ValueError(_why(exc)) from exc
+    return Config(templates, pools, existing, share_ports, mod_uploads, backup_hours, backup_keep, problems)
 
 
 class ConfigFile:
-    """Reads config.yml again whenever it changes. A broken edit keeps the last good version."""
+    """Reads config.yml and the game files again whenever they change.
+
+    A broken edit keeps the last good version.
+    """
 
     def __init__(self, path: Path, chosen: Callable[[], dict] = dict):
         self.path = path
+        self.games = path.with_name("templates")
         self.chosen = chosen
-        self._seen = (path.stat().st_mtime_ns, chosen())
-        self._config = parse_config(path.read_text("utf-8"), self._seen[1])
+        self._seen = self._look()
+        self._config = parse_config(path.read_text("utf-8"), self._seen[1], read_games(self.games))
+        self._report()
+
+    def _look(self) -> tuple:
+        games = []
+        if self.games.is_dir():
+            games = sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in self.games.iterdir() if f.is_file())
+        return self.path.stat().st_mtime_ns, self.chosen(), games
+
+    def _report(self) -> None:
+        for name, problem in self._config.problems.items():
+            log.error("templates/%s has a mistake: %s", name, problem)
 
     def get(self) -> Config:
         try:
-            now = (self.path.stat().st_mtime_ns, self.chosen())
+            now = self._look()
             if now != self._seen:
                 self._seen = now
-                self._config = parse_config(self.path.read_text("utf-8"), now[1])
+                self._config = parse_config(
+                    self.path.read_text("utf-8"), now[1], read_games(self.games), self._config.templates
+                )
                 log.info("Loaded the changed settings")
+                self._report()
         except (OSError, ValueError) as exc:
             log.error("config.yml was not loaded, still using the previous version: %s", exc)
         return self._config
+
+
+def write_built_in(folder: Path) -> None:
+    """Puts copies of the built-in games next to the owner's files, to look at and to copy."""
+    target = folder / "built-in"
+    shutil.rmtree(target, ignore_errors=True)
+    target.mkdir(parents=True)
+    for file in BUILTIN.glob("*.yml"):
+        shutil.copyfile(file, target / file.name)
+    (target / "READ ME.txt").write_text(BUILT_IN_NOTE, "utf-8")
+    for path in (folder, target, *target.iterdir()):
+        os.chown(path, UNRAID_UID, UNRAID_GID)
 
 
 # ---------------------------------------------------------------- servers
@@ -436,11 +574,9 @@ class Servers:
     # ---- reading
 
     def templates(self) -> list[Template]:
-        return [
-            t
-            for t in self.config.get().templates.values()
-            if self.minecraft_eula or not t.needs_minecraft_eula
-        ]
+        found = self.config.get().templates.values()
+        offered = [t for t in found if self.minecraft_eula or not t.needs_minecraft_eula]
+        return sorted(offered, key=lambda t: t.label.lower())
 
     def list(self) -> list[Server]:
         cfg = self.config.get()

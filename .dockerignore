@@ -1,6 +1,6 @@
 *
 !*.py
-!templates.yml
+!templates/*.yml
 !config.default.yml
 !requirements.txt
 !LICENSE

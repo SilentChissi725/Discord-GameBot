@@ -1,0 +1,37 @@
+# Vintage Story, with or without mods.
+
+label: Vintage Story
+image: ghcr.io/merevge/vintagestory-server
+data: /data
+port: 42420
+protocols: [tcp, udp]
+port_pool: vintagestory
+memory: 6g
+cpus: 3
+ready_log: Dedicated Server now running on Port
+backup: {skip: [.server, Cache, Logs]}   # downloaded or made again; it is stopped for a moment
+mods: {folder: Mods, files: [.zip]}
+env:
+  VS_WHITELIST_MODE: 1   # 1 = everyone may join, 2 = only players on the whitelist
+  PUID: 99
+  PGID: 100
+options:
+  VS_VERSION:
+    label: Game version
+    hint: Leave empty for the newest, or type one such as 1.21.5.
+    match: '1\.(19|2\d)\.\d+(-(rc|pre)\.\d+)?'
+    images:              # older versions need an older .NET
+      '1\.(19|20)\..*': ghcr.io/merevge/vintagestory-server:dotnet7
+      '1\.21\..*': ghcr.io/merevge/vintagestory-server:dotnet8
+  VS_MODS:
+    label: Mods
+    hint: Mod IDs from mods.vintagestory.at, one per line. Mods they depend on come along.
+    links:
+      'https://mods\.vintagestory\.at/([\w-]+)/?': VS_MODS
+      '([\w-]+@[\w.-]+|[\w-]+)': VS_MODS
+  VS_PASSWORD:
+    label: Password to join (optional)
+  VS_MAX_CLIENTS:
+    label: Most players at once
+    default: 16
+    match: '[1-9]\d?'

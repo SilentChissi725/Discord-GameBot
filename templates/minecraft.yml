@@ -1,0 +1,46 @@
+# Minecraft, Paper or Vanilla.
+
+label: Minecraft
+image: itzg/minecraft-server
+data: /data
+port: 25565
+port_pool: minecraft
+memory: 5g          # the most this server can ever use
+cpus: 3
+needs_minecraft_eula: true
+ready_log: 'For help, type "help"'
+mods: {folder: plugins, files: [.jar]}
+backup:
+  before: [rcon-cli save-off, rcon-cli save-all flush]   # so a running server can be copied
+  after: [rcon-cli save-on]
+  skip: [logs, cache, crash-reports]                     # not worth keeping
+env:
+  MEMORY: 4G        # keep 1 to 2 GB below "memory"
+  UID: 99
+  GID: 100
+options:
+  TYPE:
+    label: Kind of server
+    choices:
+      PAPER: Paper (fast, supports plugins)
+      VANILLA: Vanilla (exactly like the original)
+  VERSION:
+    label: Minecraft version
+    hint: LATEST or a version such as 1.21.8. Going back to an older one can break the world.
+    default: LATEST
+    match: 'LATEST|\d+\.\d+(\.\d+)?'
+    images:         # older versions need an older Java
+      '1\.(\d|1[0-6])(\.\d+)?': itzg/minecraft-server:java8
+      '1\.(1[7-9](\.\d+)?|20(\.[0-4])?)': itzg/minecraft-server:java17
+      '1\.(20\.[56]|21(\.\d+)?)': itzg/minecraft-server:java21
+  MODE:
+    label: Game mode
+    choices: {survival: Survival, creative: Creative, adventure: Adventure}
+  DIFFICULTY:
+    label: Difficulty
+    choices: {easy: Easy, normal: Normal, hard: Hard, peaceful: Peaceful}
+    default: normal
+  OPS:
+    label: Your Minecraft username
+    hint: Makes you operator, so you can use commands in the game.
+    match: '[A-Za-z0-9_]{3,16}'

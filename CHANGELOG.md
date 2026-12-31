@@ -1,5 +1,11 @@
 # Changes
 
+## 0.10.0
+
+- Every game is a file of its own. Put yours in the `templates` folder next to `config.yml`. A mistake in one file does not affect the other games, and `/setup status` shows it.
+- Games can leave out `port_pool`. They then use every port you set up.
+- The Unraid template has a setting for the backups folder.
+
 ## 0.9.0
 
 - `/setup` in Discord replaces copying IDs and editing files. Only the owner of the bot can use it.

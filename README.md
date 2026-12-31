@@ -48,7 +48,7 @@ Log in as the account that made the bot, and run:
 3. `/setup existing` to let friends start and stop containers you already have. Skip it if there are none.
 4. `/setup status` to check that nothing is missing.
 
-What you choose there wins over the container settings and `config.yml`. `config.yml` is still there for things like own games, mod uploads and how often backups are made.
+What you choose there wins over the container settings and `config.yml`. `config.yml` is still there for things like mod uploads and how often backups are made.
 
 ## Games and mods
 
@@ -74,52 +74,55 @@ These games come with the bot and are updated with it: Minecraft (Paper or Vanil
 
 Discord limits the size of uploads. Put bigger files straight into the server's `mods`, `plugins` or `Mods` folder.
 
-### Changing a built-in game
+### Your own games
 
-Name only what differs, in `config.yml`:
+Every game is one file in the `templates` folder, next to `config.yml`:
 
-```yaml
-templates:
-  minecraft:
-    memory: 9g
-    env: {MEMORY: 8G, MAX_PLAYERS: 10}
-  vintage-story: false     # hide it
+```
+gamebot/
+  config.yml
+  templates/
+    my-game.yml          your games
+    another-game.yml
+    minecraft.yml        your changes to a built-in game
+    built-in/            the games that come with the bot, to look at and to copy
 ```
 
-It counts for new servers. For an existing one, open `/settings` and submit the form.
+**To add one:**
 
-### Adding a game
+1. Copy `built-in/_example.yml` to `templates` and name it after the game.
+2. Fill it in from the game's page in Unraid's **Apps**. The file explains every line.
+3. Run `/setup status`. If something is wrong, it says which file and why.
 
-Find it in Unraid's **Apps** and open its template or its Docker page. Then add a block:
+Changes are picked up right away. A mistake in one file does not affect the other games. The smallest file that works looks like this:
 
 ```yaml
-port_pools:
-  mygame:
-    25570: "play1.example.com"
-
-templates:
-  my-game:
-    label: My Game
-    image: someone/my-game       # "Repository" in Unraid
-    data: /data                  # container path with the world. Several: [/one, /two]
-    port: 7777                   # container port
-    protocols: [udp]
-    port_pool: mygame
-    memory: 6g
-    env:                         # variables, as on the app's page
-      SERVER_PASSWORD: secret
-    options:                     # up to 5 questions for the form
-      DIFFICULTY:
-        label: Difficulty
-        choices: {easy: Easy, hard: Hard}
-      WORLD_NAME:
-        label: World name
-        default: World
-        match: '[A-Za-z0-9 ]{1,30}'
-    mods: {folder: mods, files: [.zip]}   # only if it has mods; the folder inside "data"
+label: My Game
+image: someone/my-game     # "Repository" in Unraid
+data: /data                # "Container Path" of the folder with the world
+port: 7777                 # "Container Port"
+protocols: [udp]
+memory: 6g
+env:                       # "Variables" that are always the same
+  PUID: 99
+options:                   # variables that friends fill in, up to 5
+  SERVER_NAME:
+    label: Server name
+    required: true
 ```
 
-The name of each option is the container variable that it sets. The built-in games in [templates.yml](templates.yml) are good examples. Games that need several ports are not supported.
+Games that need several ports are not supported yet.
+
+**To change a built-in game,** make a file with the same name that holds only what differs. The rest is still updated with the bot. For example `templates/minecraft.yml`:
+
+```yaml
+memory: 9g
+env: {MEMORY: 8G, MAX_PLAYERS: 10}
+```
+
+To hide it, write `enabled: false`. If the file contains an `image`, it replaces the built-in game completely.
+
+Changes count for new servers. For an existing one, open `/settings` and submit the form. Keep a game's file for as long as it has servers.
 
 ### Sharing one port between servers
 
@@ -149,7 +152,7 @@ port_pools:
 - Minecraft keeps running during a backup. Other games are stopped for a moment, so automatic backups of those wait until the server is stopped.
 - `/restore` puts a server back. The files from just before that are moved to `gameservers/_deleted`, so nothing is lost.
 - Logs and caches are left out.
-- They are in `gameservers/_backups`. To keep them on another disk, add a path to the container with the container path `/backups`.
+- They are in `gameservers/_backups`. To keep them on another disk, fill in **Backups folder** in the container settings. If you installed the bot before that field existed, add a path with the container path `/backups`. Backups made earlier stay where they are, so move them yourself if you want to restore them later.
 - Change how often and how many in `config.yml`:
 
   ```yaml

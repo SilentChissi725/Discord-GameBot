@@ -32,22 +32,6 @@ backups:
   every_hours: 24   # 0 turns automatic backups off
   keep: 3           # per server; the oldest one goes when there are more
 
-# Minecraft and Vintage Story come with the bot, so this can stay empty.
-# Use it to change a built-in game or to add your own. The README explains every setting.
-templates: {}
-#templates:
-#  minecraft:             # change only what you want to be different
-#    memory: 9g
-#    env: {MEMORY: 8G, MAX_PLAYERS: 10}
-#
-#  vintage-story: false   # hide a game
-#
-#  my-game:               # add a game, with values from its page in Unraid's Apps
-#    label: My Game
-#    image: someone/my-game
-#    data: /data
-#    port: 7777
-#    protocols: [udp]
-#    port_pool: mygame    # needs its own list under port_pools
-#    memory: 6g
-#    env: {SERVER_PASSWORD: secret}
+# Games are not in this file. Minecraft and Vintage Story come with the bot, and your own
+# go in the "templates" folder next to this file, one file per game.
+# See templates/built-in for the ones that come with the bot and for an example to copy.

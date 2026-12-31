@@ -1,0 +1,52 @@
+# Minecraft with mods picked one by one.
+
+label: Minecraft with mods
+image: itzg/minecraft-server
+data: /data
+port: 25565
+port_pool: minecraft
+memory: 8g
+cpus: 4
+needs_minecraft_eula: true
+ready_log: 'For help, type "help"'
+backup:
+  before: [rcon-cli save-off, rcon-cli save-all flush]   # so a running server can be copied
+  after: [rcon-cli save-on]
+  skip: [logs, cache, crash-reports]                     # not worth keeping
+secrets: [CF_API_KEY]
+mods: {folder: mods, files: [.jar]}
+env:
+  MEMORY: 6G
+  ALLOW_FLIGHT: true
+  MODRINTH_DOWNLOAD_DEPENDENCIES: required
+  UID: 99
+  GID: 100
+options:
+  TYPE:
+    label: Mod loader
+    hint: Each mod's page says which loaders it supports.
+    choices: {FABRIC: Fabric, NEOFORGE: NeoForge, FORGE: Forge}
+  VERSION:
+    label: Minecraft version
+    hint: LATEST or a version such as 1.21.8. Going back to an older one can break the world.
+    default: LATEST
+    match: 'LATEST|\d+\.\d+(\.\d+)?'
+    images:         # older versions need an older Java
+      '1\.(\d|1[0-6])(\.\d+)?': itzg/minecraft-server:java8
+      '1\.(1[7-9](\.\d+)?|20(\.[0-4])?)': itzg/minecraft-server:java17
+      '1\.(20\.[56]|21(\.\d+)?)': itzg/minecraft-server:java21
+  MODS:
+    label: Mods
+    hint: Links from modrinth.com or curseforge.com, one per line. They must fit the version.
+    links:          # what a line may look like -> the variable it goes into
+      'https://modrinth\.com/(?:mod|plugin|datapack)/([\w-]+)(?:/version/([\w.+-]+))?(?:/.*)?': MODRINTH_PROJECTS
+      'https://www\.curseforge\.com/minecraft/mc-mods/([\w-]+)(?:/files/(\d+))?(?:/.*)?': CURSEFORGE_FILES
+      '([\w-]+)': MODRINTH_PROJECTS
+  DIFFICULTY:
+    label: Difficulty
+    choices: {easy: Easy, normal: Normal, hard: Hard, peaceful: Peaceful}
+    default: normal
+  OPS:
+    label: Your Minecraft username
+    hint: Makes you operator, so you can use commands in the game.
+    match: '[A-Za-z0-9_]{3,16}'

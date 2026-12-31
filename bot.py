@@ -27,6 +27,7 @@ from servers import (
     Slot,
     find_host_folder,
     find_own_container,
+    write_built_in,
 )
 from settings import Settings
 from setup_commands import Setup
@@ -703,6 +704,10 @@ def main() -> None:
         shutil.copyfile(Path(__file__).with_name("config.default.yml"), CONFIG)
         os.chown(CONFIG, 99, 100)
         log.info("Wrote a starter config.yml.")
+    try:
+        write_built_in(CONFIG.with_name("templates"))
+    except OSError as exc:
+        log.warning("Could not write the examples in the templates folder: %s", exc)
     try:
         settings = Settings(CONFIG.with_name("settings.json"), from_container)
         config = ConfigFile(CONFIG, settings.overlay)

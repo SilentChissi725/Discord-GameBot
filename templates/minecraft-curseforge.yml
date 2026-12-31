@@ -1,0 +1,63 @@
+# A complete modpack from CurseForge.
+
+label: Minecraft modpack (CurseForge)
+image: itzg/minecraft-server
+data: /data
+port: 25565
+port_pool: minecraft
+memory: 8g
+cpus: 4
+needs_minecraft_eula: true
+ready_log: 'For help, type "help"'
+backup:
+  before: [rcon-cli save-off, rcon-cli save-all flush]   # so a running server can be copied
+  after: [rcon-cli save-on]
+  skip: [logs, cache, crash-reports]                     # not worth keeping
+secrets: [CF_API_KEY]
+mods:
+  folder: mods
+  files: [.jar]
+  missing_list: MODS_NEED_DOWNLOAD.txt   # mods that have to be downloaded by hand
+  missing_folder: downloads
+env:
+  MEMORY: 6G
+  ALLOW_FLIGHT: true
+  MODRINTH_DOWNLOAD_DEPENDENCIES: required
+  UID: 99
+  GID: 100
+  TYPE: AUTO_CURSEFORGE
+  CF_DOWNLOADS_REPO: /data/downloads
+options:
+  CF_PAGE_URL:
+    label: Link to the modpack
+    hint: For example https://www.curseforge.com/minecraft/modpacks/all-the-mods-8
+    required: true
+    match: 'https://www\.curseforge\.com/minecraft/modpacks/[\w-]+(/files/\d+)?/?'
+  JAVA:
+    label: Minecraft version the pack is for
+    hint: The pack's page shows it. This picks the right Java.
+    choices:
+      '21': 1.20.5 to 1.21.11
+      '17': 1.17 to 1.20.4
+      '8': 1.16.5 or older
+      '25': Newer than 1.21.11
+    images:
+      '21': itzg/minecraft-server:java21
+      '17': itzg/minecraft-server:java17
+      '8': itzg/minecraft-server:java8
+      '25': itzg/minecraft-server:java25
+  MODS:
+    label: Extra mods (optional)
+    hint: Links from modrinth.com or curseforge.com, one per line. They must fit the version.
+    links:          # what a line may look like -> the variable it goes into
+      'https://modrinth\.com/(?:mod|plugin|datapack)/([\w-]+)(?:/version/([\w.+-]+))?(?:/.*)?': MODRINTH_PROJECTS
+      'https://www\.curseforge\.com/minecraft/mc-mods/([\w-]+)(?:/files/(\d+))?(?:/.*)?': CURSEFORGE_FILES
+      '([\w-]+)': MODRINTH_PROJECTS
+  DIFFICULTY:
+    label: Difficulty
+    choices: {easy: Easy, normal: Normal, hard: Hard, peaceful: Peaceful}
+    default: normal
+  OPS:
+    label: Your Minecraft username
+    hint: Makes you operator, so you can use commands in the game.
+    match: '[A-Za-z0-9_]{3,16}'

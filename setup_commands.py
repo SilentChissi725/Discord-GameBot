@@ -256,7 +256,7 @@ class Setup(app_commands.Group):
 
     def _problems(self) -> list[str]:
         servers, cfg = self.bot.servers, self.bot.servers.config.get()
-        found = []
+        found = [f"`{file}` has a mistake: {why}" for file, why in cfg.problems.items()]
         if not self.bot.settings.get("player_role"):
             found.append("Nobody can use the bot yet. Run `/setup general`.")
         ports = {p: a for pool in cfg.pools.values() for p, a in pool.items() if not a}

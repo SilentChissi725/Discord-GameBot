@@ -1,0 +1,74 @@
+# HOW TO ADD A GAME
+#
+# 1. Copy this file into the "templates" folder and give it the game's name, such as
+#    my-game.yml. Files whose name starts with _ are ignored.
+# 2. Fill it in from the game's page in Unraid's Apps. It is picked up right away.
+# 3. Run "/setup status" in Discord. It tells you if there is a mistake.
+#
+# Only label, image, data, port and memory are needed. Delete whatever you do not use.
+
+# ---- The basics ----------------------------------------------------------------
+
+label: Example game              # what friends see in /create
+image: someone/example-game      # "Repository" in Unraid
+
+data: /data                      # "Container Path" of the folder with the world.
+                                 # Several folders: [/serverfiles, /config]
+
+port: 7777                       # "Container Port" that players connect to
+protocols: [udp]                 # tcp, udp or [tcp, udp]
+
+memory: 6g                       # the most this server can ever use
+cpus: 3                          # processor cores
+
+# port_pool: mygame              # Only if this game needs its own addresses, from port_pools in
+                                 # config.yml. Without it, the game can use every port you set up.
+
+# ---- Variables that are always the same ----------------------------------------
+# The "Variables" from the game's page in Unraid.
+
+env:
+  PUID: 99
+  PGID: 100
+  # SERVER_REGION: eu
+
+# ---- Variables that friends fill in --------------------------------------------
+# Up to 5. They become the form in /create and /settings. The name is the variable.
+
+options:
+  DIFFICULTY:                    # a menu
+    label: Difficulty
+    choices: {easy: Easy, normal: Normal, hard: Hard}
+    default: normal
+
+  WORLD_NAME:                    # a text field
+    label: World name
+    hint: Letters, numbers and spaces.
+    default: World
+    required: true
+    match: '[A-Za-z0-9 ]{1,30}'  # what is allowed, as a regular expression
+
+  SERVER_PASSWORD:
+    label: Password to join (optional)
+
+# ---- Extras --------------------------------------------------------------------
+
+# A line that the game prints in its log when players can join. The bot waits for it.
+# ready_log: Server is ready
+
+# Lets people use /mods, /mod-upload and /mod-remove. The folder is inside "data".
+# mods: {folder: mods, files: [.zip]}
+
+# Folders to leave out of backups. The game is stopped for a moment during a backup,
+# unless you give commands that pause and resume saving.
+# backup:
+#   skip: [logs]
+#   before: [some-command pause]
+#   after: [some-command resume]
+
+# Set this to false if the game does not start and its log mentions "permission",
+# "sudo" or "screen".
+# no_new_privileges: true
+
+# Hides the game without deleting the file.
+# enabled: false

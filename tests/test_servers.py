@@ -1,6 +1,7 @@
 """Runs against a real Docker engine, with busybox standing in for a game."""
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -611,6 +612,80 @@ def test_a_complete_game_does_not_mix_with_a_built_in_one():
         POOLS + "templates: {vintage-story: {image: x, data: /d, port: 1, port_pool: vintagestory, memory: 1g}}"
     )
     assert cfg.templates["vintage-story"].options == () and cfg.templates["vintage-story"].env == {}
+
+
+GAME = "label: Mine\nimage: x\ndata: /d\nport: 1\nmemory: 1g\n"
+
+
+def test_games_from_files():
+    files = {"my-game.yml": GAME, "minecraft.yml": "memory: 9g\nenv: {MEMORY: 8G}", "vintage-story.yaml": "enabled: false"}
+    cfg = parse_config(POOLS, None, files)
+    assert cfg.problems == {} and "vintage-story" not in cfg.templates
+    assert cfg.pools[cfg.templates["my-game"].port_pool] == {1: "a", 2: "b"}  # every port
+    m = cfg.templates["minecraft"]
+    assert (m.memory, m.env["MEMORY"], m.port_pool, len(m.options)) == ("9g", "8G", "minecraft", 5)
+    cfg = parse_config(POOLS, {"ports": {"7": "z"}}, files)
+    assert cfg.pools[cfg.templates["my-game"].port_pool] == {7: "z"}
+    # A pool with the name of the game is used by itself.
+    cfg = parse_config("port_pools: {my-game: {5: e}, minecraft: {1: a}}", None, files)
+    assert cfg.pools[cfg.templates["my-game"].port_pool] == {5: "e"}
+    # config.yml still has the last word, as before there were files.
+    cfg = parse_config(POOLS + "templates: {minecraft: {memory: 10g}, my-game: false}", None, files)
+    assert cfg.templates["minecraft"].memory == "10g" and cfg.templates["minecraft"].env["MEMORY"] == "8G"
+    assert "my-game" not in cfg.templates
+
+
+@pytest.mark.parametrize(
+    "name,text,why",
+    [
+        ("g.yml", "label: [", "line 1"),
+        ("g.yml", "- a", "not a list of settings"),
+        ("g.yml", "just text", "not a list of settings"),
+        ("g.yml", GAME + "prot: 1", "'prot' is not a setting"),
+        ("g.yml", GAME.replace("image: x\n", ""), "image is missing"),
+        ("g.yml", GAME.replace("port: 1", "port: [1, 2]"), "several ports"),
+        ("g.yml", GAME + "port_pool: nope", "no port_pool 'nope'"),
+        ("g.yml", GAME + "options: {A: {defualt: 1}}", "option A: 'defualt'"),
+        ("my game.yml", GAME, "file name"),
+        ("minecraft.yml", "memory: lots", "memory"),
+    ],
+)
+def test_a_mistake_only_affects_its_own_file(name, text, why):
+    good = parse_config(POOLS, None, {"other.yml": GAME, "g.yml": GAME})
+    cfg = parse_config(POOLS, None, {"other.yml": GAME, name: text}, good.templates)
+    assert list(cfg.problems) == [name] and why in cfg.problems[name], cfg.problems
+    assert "other" in cfg.templates and "vintage-story" in cfg.templates
+    if name != "my game.yml":
+        assert cfg.templates[name[:-4]] == good.templates[name[:-4]]  # keeps the last good version
+
+
+def test_game_files_are_picked_up_while_running(world, client):
+    s = world()
+    folder = world.path.with_name("templates")
+    mod.write_built_in(folder)
+    assert (folder / "built-in" / "_example.yml").exists() and (folder / "built-in" / "minecraft.yml").exists()
+    assert "my-game" not in s.config.get().templates  # copies are only for reading
+    file = folder / "my-game.yml"
+    file.write_text(GAME.replace("image: x", "image: busybox:1").replace("1g", "64m") + "env: {A: 1}")
+    assert s.create("my-game", "one", ALICE).address == "a.example:1"
+    assert env_of(client, "GameBot-one")["A"] == "1"
+    file.write_text("label: [")
+    assert s.config.get().templates["my-game"].env == {"A": "1"} and s.config.get().problems
+    file.unlink()
+    assert "my-game" not in s.config.get().templates and s.find("one").running
+    mod.write_built_in(folder)  # at the next start; own files stay
+    assert (folder / "built-in").is_dir()
+
+
+def test_example_file_is_a_working_game():
+    text = (mod.BUILTIN / "_example.yml").read_text()
+    cfg = parse_config(POOLS, None, {"example.yml": text})
+    assert cfg.problems == {} and len(cfg.templates["example"].options) == 3
+    commented = re.sub(r"(?m)^# (ready_log|mods|backup|no_new_privileges|port_pool)", r"\1", text)
+    commented = re.sub(r"(?m)^#(   (?:skip|before|after): )", r"\1", commented).replace("mygame ", "minecraft ")
+    cfg = parse_config(POOLS, None, {"example.yml": commented})
+    t = cfg.templates["example"]
+    assert cfg.problems == {} and t.ready_log and t.mods and t.backup_skip and t.backup_before and t.port_pool == "minecraft"
 
 
 def test_config_from_the_first_version_still_works():
