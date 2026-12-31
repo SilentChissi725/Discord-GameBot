@@ -6,15 +6,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          docker pull -q cm2network/steamcmd:latest
-          try() { echo "=== $*"; docker run --rm "$@" cm2network/steamcmd:latest bash -c './steamcmd.sh +login anonymous +quit 2>&1 | tail -4; echo "exit ${PIPESTATUS[0]}"'; }
-          curl -sS -m 10 -o /dev/null -w 'cdn %{http_code}\n' http://media.steampowered.com/client/steam_cmd_linux || true
-          curl -sS -m 10 -o /dev/null -w 'client-update %{http_code}\n' https://client-update.steamstatic.com/steam_cmd_linux || true
-          try
-          try --cap-drop NET_RAW
-          try --security-opt no-new-privileges:true
-          try --pids-limit 2048
-          try --memory 6g --memory-swap 6g --cpus 2
-          try -t -i
-          try -t
-          try --network host
+          I=cm2network/steamcmd:latest
+          docker pull -q $I
+          getent ahosts client-update.steamstatic.com; getent ahosts api.steampowered.com
+          docker run --rm $I bash -c './steamcmd.sh +login anonymous +quit; echo "exit $?"; echo; cat ~/Steam/logs/bootstrap_log.txt ~/Steam/logs/stderr.txt ~/Steam/logs/connection_log.txt; ls -la linux32 package' 2>&1 | tail -150
+          echo ==== twice; docker run --rm $I bash -c './steamcmd.sh +quit >/dev/null 2>&1; sleep 5; ./steamcmd.sh +login anonymous +quit; echo "exit $?"' | tail -8
+          echo ==== v4; docker run --rm --sysctl net.ipv6.conf.all.disable_ipv6=1 $I bash -c './steamcmd.sh +login anonymous +quit; echo "exit $?"' | tail -8
+          echo ==== fresh; docker run --rm debian:12 bash -c 'apt-get -qq update; apt-get -qq install -y curl ca-certificates lib32gcc-s1 lib32stdc++6 >/dev/null 2>&1; mkdir s; cd s; curl -sL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar xz; ./steamcmd.sh +login anonymous +quit; echo "exit $?"' | tail -12

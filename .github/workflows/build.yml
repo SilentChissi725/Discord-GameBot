@@ -3,7 +3,7 @@ name: Build image
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "unraid/**"] # these do not end up in the image
+    paths-ignore: ["**.md", "unraid/**", ".github/workflows/games.yml", "tests/boot_game.py"] # these do not end up in the image
   schedule:
     - cron: "17 4 3 * *" # monthly, to pick up security updates
   workflow_dispatch:
@@ -42,7 +42,7 @@ jobs:
           # The finished image has to start, and its tar has to work, before anyone gets it.
           docker run --rm --network none --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER "$IMAGE:latest" sh -ec '
             python -c "import bot"
-            python -c "from servers import parse_config; assert len(parse_config(open(\"config.default.yml\").read()).templates) == 5"
+            python -c "from servers import parse_config; assert len(parse_config(open(\"config.default.yml\").read()).templates) == 14"
             busybox tar -czf /tmp/a.tar.gz -C /app ./bot.py ./LICENSE
             mkdir /tmp/b && busybox tar -xzf /tmp/a.tar.gz -C /tmp/b && cmp /app/bot.py /tmp/b/bot.py'
           docker run --rm "$IMAGE:latest" 2>&1 | grep -q "DISCORD_TOKEN is empty"
