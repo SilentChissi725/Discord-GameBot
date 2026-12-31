@@ -953,7 +953,7 @@ class Servers:
         if not server.running:
             raise BotError(f"**{server.name}** is stopped. Use `/start` instead.")
         self.shut_down(server)
-        self._start(self._with_mods_folder(server))
+        self._start(self._up_to_date(server))
         return server
 
     def _start(self, container_id: str) -> None:
@@ -986,7 +986,7 @@ class Servers:
 
     def _start_or_rebuild(self, server: Server) -> None:
         """A container that failed on its port is made again, so that the next start is a clean one."""
-        container_id = self._with_mods_folder(server)
+        container_id = self._up_to_date(server)
         try:
             self._start(container_id)
         except PortTaken:
@@ -998,19 +998,23 @@ class Servers:
                 log.error("If %s stays unreachable later, open it in Unraid and press Apply", server.name)
             raise
 
-    def _with_mods_folder(self, server: Server) -> str:
-        """A server from before its game took mods has no folder for them, so it is made again."""
+    def _up_to_date(self, server: Server) -> str:
+        """Makes a server again if its address got another port, or its game takes mods since then."""
         template = self.config.get().templates.get(server.template)
-        if server.owner_id is not None and template and template.mods:
-            wanted = {inside for inside, folder in template.data.items() if folder == template.mods.folder}
-            mounts = self.client.containers.get(server.container_id).attrs["Mounts"]
-            if wanted - {m["Destination"] for m in mounts}:
-                try:
-                    self._rebuild(server, template, json.loads(server.values))
-                except BotError:
-                    log.warning("%s starts without its mods folder", server.name)
-                return self.find(server.name).container_id
-        return server.container_id
+        if server.owner_id is None or not template:
+            return server.container_id
+        container = self.client.containers.get(server.container_id)
+        wanted = {inside for inside, folder in template.data.items() if template.mods and folder == template.mods.folder}
+        old = bool(wanted - {m["Destination"] for m in container.attrs["Mounts"]})
+        try:
+            if template.same_ports:
+                inside = {int(x.split("/")[0]) for x in container.attrs["HostConfig"]["PortBindings"] or {}}
+                old |= inside != set(self._inside_ports(template, self._ports_again(container, template)))
+            if old:
+                self._rebuild(server, template, json.loads(server.values))
+        except BotError as exc:
+            log.warning("%s starts the way it was: %s", server.name, exc)
+        return self.find(server.name).container_id
 
     def _check_running_limit(self, leaving: Server | None = None) -> None:
         running = [s.name for s in self.list() if s.running and s != leaving]
@@ -1204,8 +1208,7 @@ class Servers:
             },
         )
 
-    @staticmethod
-    def _inside_ports(t: Template, ports: Ports) -> Ports:
+    def _inside_ports(self, t: Template, ports: Ports) -> Ports:
         """Many games tell players which port to use, so it is best if that is the real one."""
         usual = tuple(port for port, _ in t.ports)
         if not t.same_ports:
@@ -1213,6 +1216,17 @@ class Servers:
         for n in range(1, len(usual)):  # a game that uses "the next port" cannot do without a row
             if usual[n] == usual[n - 1] + 1 and ports[n] != ports[n - 1] + 1:
                 return usual
+        return self._public_ports(t, ports)
+
+    def _public_ports(self, t: Template, ports: Ports) -> Ports:
+        """What players use: "12010-12012 play1.example.com:29928" is a tunnel from 29928-29930."""
+        row = tuple(range(ports[0], ports[0] + len(ports)))
+        for found, address in self.config.get().pools[t.port_pool].items():
+            public = re.search(r":(\d{4,5})$", address)
+            if ports == row == found[: len(ports)] and public:
+                first = int(public[1])
+                if 1024 <= first <= 65536 - len(ports):
+                    return tuple(range(first, first + len(ports)))
         return ports
 
     @staticmethod

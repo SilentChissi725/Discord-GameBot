@@ -178,9 +178,10 @@ def main() -> None:
     client = docker.from_env()
     config_file = mod.ConfigFile(config)
     template = config_file.get().templates[key]
+    public = os.environ.get("PUBLIC") or "test"  # what players type, such as play1.example.com:29928
     ports = os.environ.get("ADDRESS") or ",".join(str(p) for p, _ in template.ports)
     if template.ports:
-        config.write_text(f'port_pools: {{all: {{"{ports}": "test"}}, vintagestory: {{"{ports}": "test"}}}}\n')
+        config.write_text(f'port_pools: {{all: {{"{ports}": "{public}"}}, vintagestory: {{"{ports}": "{public}"}}}}\n')
     servers = mod.Servers(client, mod.ConfigFile(config), folder, str(folder))
     raw = {o.key: ANSWERS[o.key] for o in template.options if o.key in ANSWERS}
     expected = None

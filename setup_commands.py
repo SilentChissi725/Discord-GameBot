@@ -197,7 +197,11 @@ class Setup(app_commands.Group):
             log.info("%s (%s) changed the ports", answer.user, answer.user.id)
             if not ports:
                 return "✅ Cleared. The ports from `config.yml` are used again."
-            return f"✅ Saved. New servers can use {len(ports)} address(es). In your tunnel or router, point them at the same ports on this machine."
+            text = f"✅ Saved. Servers can use {len(ports)} address(es). In your tunnel or router, point them at these ports on this machine. Running servers get changes with `/restart`."
+            bare = [a for row, a in ports.items() if a and "-" in row and not re.search(r":\d+$", a)]
+            if bare:
+                text += f"\n⚠️ Friends see the address exactly as you wrote it. Most games need the public port behind it, such as `{bare[0][:80]}:29928`."
+            return text
 
         fields = [
             text_field(
