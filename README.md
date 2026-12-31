@@ -23,10 +23,12 @@ A Discord bot that lets friends create, start and stop game servers on your Unra
 ### 1. Discord
 
 1. At <https://discord.com/developers/applications> choose **New Application**, and copy the **Application ID**.
-2. Under **Installation**, set **Install Link** to **None**. Then turn **Public Bot** off under **Bot**, so that only you can add it.
+2. Under **Installation**, untick **User Install**. Under **Default Install Settings > Guild Install**, add the scope `bot` and the permissions **View Channels**, **Send Messages** and **Send Messages in Threads**. The bot needs nothing else, and none of the **Privileged Gateway Intents**.
 3. Under **Bot**, choose **Reset Token** and copy the token. Keep it secret.
 4. Open this link with your Application ID filled in, and add the bot to your Discord server:
-   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=274877910016`
+   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID`
+
+It does not matter if other people can add your bot. It only listens to the Discord server that you choose with `/setup`, and only you can use that command. If you still want to be the only one, set **Install Link** to **None**, turn **Public Bot** off under **Bot**, and add `&scope=bot+applications.commands&permissions=274877910016` to the link.
 
 ### 2. Unraid
 
@@ -67,6 +69,25 @@ These games come with the bot and are updated with it: Minecraft (Paper or Vanil
 - **Mods:** enter mod IDs from mods.vintagestory.at. Mods they depend on come along. Your own mods go in with `/mod-upload`.
 - **Admin rights:** open the terminal on Unraid, type `docker attach GameBot-NAME`, then `/op PlayerName`. Leave with Ctrl+P, Ctrl+Q. Ctrl+C would stop the server.
 - **Other settings:** `serverconfig.json` is in the server's folder.
+
+### More games
+
+These come with the bot too. Each needs an address in `/setup ports` with at least this many ports. The usual ports are the best choice: some games do not show up in lists, or cannot be joined, on other ones.
+
+| Game | Address to add | Memory limit | Disk | Good to know |
+|---|---|---|---|---|
+| 7 Days to Die | `26900-26902` (TCP and UDP) | 12 GB | 17 GB | For players on Steam. Crossplay and anti-cheat can be turned on in the form |
+| Colony Survival | `27016` (TCP) | 6 GB | 1 GB | In the public list |
+| Conan Exiles | `7777-7778,27015` (UDP) | 16 GB | 5 GB | In the public list. Uses 10 GB or more even when empty |
+| Core Keeper | none | 6 GB | 1 GB | Friends join with the code that the bot shows. Works for players on Steam |
+| Factorio | `34197` (UDP) | 4 GB | 1 GB | |
+| Project Zomboid | `16261-16262` (UDP) | 10 GB | 8 GB | |
+| RuneScape: Dragonwilds | `7777,8888` (UDP) | 8 GB | 9 GB | In the public list. The form asks for your Player ID, from the game's settings |
+| Space Engineers | `27016` (UDP) | 12 GB | 15 GB | In the public list. The first start takes 10 to 60 minutes |
+| Valheim | `2456-2457` (UDP) | 6 GB | 7 GB | Mods with BepInEx and `/mod-upload` |
+
+- Games in the public list show your home IP address there, whatever tunnel you use, and the game cannot turn that off. That is why their password is required. Friends join with the address from the bot, not from that list.
+- Disk space is per server, because each has its own copy of the game. `/delete` keeps the world and removes the game.
 
 ### Uploads
 
@@ -121,6 +142,8 @@ env: {MEMORY: 8G, MAX_PLAYERS: 10}
 To hide it, write `enabled: false`. If the file contains an `image`, it replaces the built-in game completely.
 
 Changes count for new servers. For an existing one, open `/settings` and submit the form. Keep a game's file for as long as it has servers.
+
+A game that keeps its settings in a file of its own, or that is joined with a code, works too. See `files` and `join_code` in the example file.
 
 ### Straight from Unraid's Apps
 

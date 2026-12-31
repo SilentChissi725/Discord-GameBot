@@ -1045,6 +1045,7 @@ class Servers:
             memswap_limit=t.memory,
             nano_cpus=int(t.cpus * 1_000_000_000),
             pids_limit=2048,
+            ulimits=[docker.types.Ulimit(name="nofile", soft=10240, hard=524288)],  # games open many files
             cap_drop=["NET_RAW"],
             security_opt=["no-new-privileges:true"] if t.no_new_privileges else [],
             restart_policy={"Name": "unless-stopped"},

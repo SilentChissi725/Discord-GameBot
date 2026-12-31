@@ -151,6 +151,7 @@ def main() -> None:
         if sub not in template.backup_skip:
             os.system(f"cd {root}/{sub} && echo '== kept in backups: {sub}' && find . -type f | grep -v /Logs/ | head -60; ls -ln . | head")
 
+    os.system(f"echo Files with the password:; grep -rIl secret-12345 {root} | head")
     os.system(f"ls {root}/server/Content/CustomWorlds {root}/server/serverconfig.xml 2>/dev/null")
 
     if ready:

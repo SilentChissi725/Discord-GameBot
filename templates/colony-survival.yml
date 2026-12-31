@@ -5,7 +5,7 @@ data:
   /serverdata/serverfiles: server
   /serverdata/serverfiles/gamedata/savegames: world
 port: 27016
-protocols: [udp]
+protocols: [tcp]
 memory: 6g
 cpus: 3
 ready_log: '[MasterServer] Registered'

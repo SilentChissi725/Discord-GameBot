@@ -1,3 +1,6 @@
+# Without Epic by default. Since December 2026 it often refuses new servers, and then the
+# game stops at once.
+
 label: 7 Days to Die
 image: ghcr.io/ich777/steamcmd:7dtd
 data:
@@ -11,7 +14,7 @@ ready_log: StartGame done
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 294420
-  GAME_PARAMS: -logfile -
+  GAME_PARAMS: -logfile - {{EPIC}}
   SERVERCONFIG: User/gamebot.xml
   UID: 99
   GID: 100
@@ -33,7 +36,6 @@ files:
       <property name="WorldGenSize" value="6144"/>
       <property name="GameName" value="{{NAME}}"/>
       <property name="GameDifficulty" value="{{DIFFICULTY}}"/>
-      <property name="EACEnabled" value="{{EAC}}"/>
     </ServerSettings>
 options:
   PASSWORD: {label: Password to join (optional), match: '[A-Za-z0-9_.!-]{1,50}'}
@@ -46,7 +48,9 @@ options:
     choices: {0: Scavenger (easiest), 1: Adventurer, 2: Nomad, 3: Warrior, 4: Survivalist, 5: Insane}
     default: 1
   MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
-  EAC:
-    label: Easy Anti-Cheat
-    hint: Mods with code only work without it.
-    choices: {true: 'On', false: 'Off'}
+  EPIC:
+    label: Crossplay and anti-cheat
+    hint: Both need Epic, which sometimes refuses servers. Then the game does not start.
+    choices:
+      -crossplatform=None -serverplatforms=Steam,LAN -EACEnabled=false -ServerAllowCrossplay=false: 'Off (only for players on Steam)'
+      -EACEnabled=true -ServerAllowCrossplay=true: 'On'

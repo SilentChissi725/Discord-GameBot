@@ -62,11 +62,30 @@ options:
 # A line that the game prints in its log when players can join. The bot waits for it.
 # ready_log: Server is ready
 
+# Does the game keep its name or password in a settings file of its own? Then the bot can
+# fill that in. {{NAME}} is the name of the server, {{DIFFICULTY}} is an answer from the form.
+# After the server is made, /settings only changes the lines whose answers changed.
+# files:
+#   /data/server.ini: |
+#     ServerName={{NAME}}
+#     Difficulty={{DIFFICULTY}}
+#
+# The same works under "env". A part in [[ ]] is left out when the answer is empty:
+#   START_WITH: '-name {{NAME}}[[ -password {{SERVER_PASSWORD}}]]'
+
+# Some games are joined with a code instead of an address, and need no port. Name the
+# variable for that code here and leave out "port". The bot makes the code and shows it.
+# join_code: GAME_ID
+
+# The user that the game runs as, if the image cannot change that. Usually 1000.
+# owner: 1000
+
 # Lets people use /mods, /mod-upload and /mod-remove. The folder is inside "data".
 # mods: {folder: mods, files: [.zip]}
 
 # Folders to leave out of backups. The game is stopped for a moment during a backup,
 # unless you give commands that pause and resume saving.
+# Skipped folders are also not kept after /delete, so list only what the game downloads itself.
 # backup:
 #   skip: [logs]
 #   before: [some-command pause]
