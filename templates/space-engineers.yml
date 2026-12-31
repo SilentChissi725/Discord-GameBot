@@ -85,7 +85,7 @@ options:
     choices: {Survival: Survival, Creative: Creative}
   MODS:
     label: Mods (optional)
-    hint: Paste Steam Workshop links or IDs. Add the mods that a mod needs as well.
+    hint: Paste Steam Workshop links or IDs. Mods that a mod needs come along.
     links:
       '(?:https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:.*&)?id=)?(\d{6,12})(?:[&#].*)?': MODS
   ADMIN:

@@ -1358,7 +1358,8 @@ class Servers:
             old_ports = {int(b["HostPort"]): int(inside.split("/")[0]) for inside, found in (old.attrs["HostConfig"]["PortBindings"] or {}).items() for b in found}
             stored = json.loads(server.values)
             before = self._answers(template, server.name, stored, tuple(old_ports.get(p, 0) for p in ports))
-            before |= {o.key: None for o in template.options if o.key not in stored}  # a new question
+            # A question that is new since the last time: None if it was not answered now either.
+            before |= {o.key: "\0" if o.key in values else None for o in template.options if o.key not in stored}
             now = self._answers(template, server.name, values, self._inside_ports(template, ports))
             self._write_files(template, server.name, now, before)
             self._edit_files(new, before)
