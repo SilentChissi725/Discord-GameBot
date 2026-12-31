@@ -33,6 +33,7 @@ def say(*what) -> None:
     print(time.strftime("%H:%M:%S"), *what, flush=True)
 
 
+UNUSED = {("7-days-to-die", 26901)}  # only with SteamNetworking, but players look for the port after it
 NOISE = re.compile(r"shader|\[ALLOC_|Peak |Requested Block|Overflow Count|corefonts|^\s*$", re.I)
 
 
@@ -129,10 +130,12 @@ def main() -> None:
         say("Listening:", {k: sorted(p for p in v if p < 32768 or p > 60999) for k, v in open_ports.items()})
         for port, protocols in template.ports:
             for proto in protocols:
-                if port not in open_ports[proto]:
+                if port not in open_ports[proto] and (key, port) not in UNUSED:
                     problems.append(f"nothing listens on {port}/{proto}")
             say(f"Steam question on {port}:", ask_steam(port))
         stats = container.stats(stream=False)["memory_stats"]
+        rows = Path(f"/proc/{container.attrs['State']['Pid']}/net/tcp").read_text().splitlines()[1:]
+        say("TCP on:", [x.split()[1] for x in rows if x.split()[3] == "0A"])
         cache = stats.get("stats", {}).get("inactive_file", 0)
         say("Memory in use:", (stats.get("usage", 0) - cache) // 10**6, "MB")
     show_files(servers, template)
@@ -145,6 +148,8 @@ def main() -> None:
         problems.append("had to be killed to stop")
     print("\n".join(lines(container, 25)))
 
+    text = container.logs(tail=60).decode("utf-8", "replace")
+    print("--- the very end\n" + text[-5000:])
     root = folder / "ci-test"
     os.system(f"du -sm {root}/* | sort -n; df -h {root}")
     for sub in template.data.values():

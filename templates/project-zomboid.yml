@@ -10,7 +10,7 @@ backup: {skip: [workshop]}   # mods; they are downloaded again if they are missi
 env:
   SERVERNAME: gamebot        # the name of the settings files, not what players see
   MIN_MEMORY: 2048m
-  MAX_MEMORY: 8192m          # keep 1 to 2 GB below "memory"
+  MAX_MEMORY: 7168m          # keep 2 to 3 GB below "memory"
   FORCEUPDATE: true          # players always have the newest version, so the server needs it too
 files:
   /home/steam/Zomboid/Server/gamebot.ini: |

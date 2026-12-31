@@ -94,6 +94,15 @@ def world(client, tmp_path, monkeypatch):
     wipe(client)
 
 
+@pytest.fixture
+def store(world):
+    def make(servers):
+        folder = world.games / "_backups"
+        return Backups(servers, "busybox:1", folder, str(folder))
+
+    return make
+
+
 def test_created_container_is_locked_down(world, client):
     s = world()
     made = s.create("fake", "My World", ALICE, raw={"OPS": "Steve_1", "MODE": "creative"})
@@ -944,6 +953,7 @@ FILES = CONFIG + r"""
     port: 7777
     port_pool: small
     memory: 64m
+    before_stop: ["busybox sh -c 'echo saved >> /data/deep/saved/log'", no-such-command]
     env: {ARGS: "+name {{NAME}}[[ +password {{PASSWORD}}]]", ODD: "{{OTHER}} [[x]]"}
     backup: {skip: [server]}
     files:
@@ -1005,6 +1015,19 @@ def test_settings_files_follow_the_form(world, client):
     s.delete("one", ALICE, False)
     kept = next((world.games / "_deleted").iterdir())
     assert (kept / "world/cfg/Game.ini").exists() and not (kept / "server").exists()
+
+
+def test_games_are_told_to_save_before_every_stop(world, store):
+    world.path.write_text(FILES)
+    s = world()
+    s.create("configured", "one", ALICE)
+    saved = world.games / "one/world/log"
+    s.restart("one")
+    assert saved.read_text() == "saved\n" and s.find("one").running
+    s.configure("one", ALICE, False, {"PLAYERS": "3"})
+    store(s).make_for("one", ALICE, False)
+    s.stop("one")
+    assert saved.read_text() == "saved\n" * 4 and not s.find("one").running
 
 
 def test_a_line_that_the_game_left_out_comes_back_in_its_place():
@@ -1122,15 +1145,6 @@ def test_the_bot_itself_can_never_be_listed(world, client):
 
 
 # ---------------------------------------------------------------- backups
-
-
-@pytest.fixture
-def store(world):
-    def make(servers):
-        folder = world.games / "_backups"
-        return Backups(servers, "busybox:1", folder, str(folder))
-
-    return make
 
 
 def put(world, name, text, file="level.dat"):

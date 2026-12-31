@@ -9,6 +9,8 @@ protocols: [tcp]
 memory: 6g
 cpus: 3
 ready_log: '[MasterServer] Registered'
+before_stop:
+  - bash -c 'kill -TERM $(pidof colonyserver.x86_64); sleep 2'
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 748090

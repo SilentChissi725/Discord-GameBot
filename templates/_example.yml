@@ -91,6 +91,9 @@ options:
 #   before: [some-command pause]
 #   after: [some-command resume]
 
+# Commands inside the container, for a game that does not save when Docker stops it.
+# before_stop: [some-command save]
+
 # Set this to false if the game does not start and its log mentions "permission",
 # "sudo" or "screen".
 # no_new_privileges: true

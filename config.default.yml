@@ -33,6 +33,6 @@ backups:
   every_hours: 24   # 0 turns automatic backups off
   keep: 3           # per server; the oldest one goes when there are more
 
-# Games are not in this file. Minecraft and Vintage Story come with the bot, and your own
+# Games are not in this file. Minecraft, Vintage Story and nine others come with the bot, and your own
 # go in the "templates" folder next to this file, one file per game.
 # See templates/built-in for the ones that come with the bot and for an example to copy.

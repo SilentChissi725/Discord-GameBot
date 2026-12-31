@@ -18,7 +18,7 @@ from pathlib import Path
 
 from docker.errors import APIError
 
-from servers import LABEL, STOP_SECONDS, UNRAID_GID, UNRAID_UID, BotError, PortTaken, Server, Servers, Template
+from servers import LABEL, UNRAID_GID, UNRAID_UID, BotError, PortTaken, Server, Servers, Template
 
 log = logging.getLogger("gamebot")
 
@@ -106,7 +106,7 @@ class Backups:
                     self._unpause(container, template)
             else:
                 if server.running:
-                    container.stop(timeout=STOP_SECONDS)
+                    self.servers.shut_down(server)
                 try:
                     backup = self._pack(server, template)
                 finally:
@@ -213,7 +213,7 @@ class Backups:
             aside = self.servers.folder / "_deleted" / f"{server.name}-before-restore-{stamp}"
             aside.parent.mkdir(exist_ok=True)
             if server.running:
-                self.servers.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
+                self.servers.shut_down(server)
             current.rename(aside)
             try:
                 current.mkdir()

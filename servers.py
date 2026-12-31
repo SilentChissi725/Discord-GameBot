@@ -50,7 +50,7 @@ ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
     *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
-    *("files", "owner", "join_code"),
+    *("files", "owner", "join_code", "before_stop"),
 }
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links"}
 LABEL = "gamebot."
@@ -168,6 +168,7 @@ class Template:
     backup_skip: tuple[str, ...]  # folders that the game makes again by itself
     files: dict[str, str]  # settings file, as a path in the container -> its text
     owner: tuple[int, int]  # who the folders belong to, for images that cannot change it
+    before_stop: tuple[str, ...]  # commands for games that do not save when Docker stops them
     join_code: str | None  # variable for a code that players join with instead of an address
 
     def clean(self, raw: dict[str, str]) -> dict[str, str]:
@@ -367,6 +368,7 @@ def _parse_template(key: str, t: dict) -> Template:
         backup_after=tuple(str(c) for c in backup.get("after") or []),
         backup_skip=skip,
         files=files,
+        before_stop=tuple(str(c) for c in t.get("before_stop") or []),
         owner=(int(owner[1]), int(owner[2] or owner[1])),
         join_code=str(t["join_code"]) if t.get("join_code") else None,
     )
@@ -816,7 +818,7 @@ class Servers:
                 raise PortBusy(server, holder)
             self._check_running_limit(leaving=holder)
             if holder:
-                self.client.containers.get(holder.container_id).stop(timeout=STOP_SECONDS)
+                self.shut_down(holder)
             try:
                 self._start_or_rebuild(server)
             except BotError as exc:
@@ -830,15 +832,28 @@ class Servers:
         self._check_not_busy(server)
         if not server.running:
             raise BotError(f"**{server.name}** is already stopped.")
-        self.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
+        self.shut_down(server)
         return server
+
+    def shut_down(self, server: Server) -> None:
+        container = self.client.containers.get(server.container_id)
+        template = self.config.get().templates.get(server.template)
+        for command in template.before_stop if template else ():
+            try:
+                code, output = container.exec_run(command)
+                if code:  # usually because the game is still loading
+                    log.info("%s: '%s' did not work: %s", server.name, command, output[:300])
+            except APIError as exc:
+                log.warning("%s: '%s' did not work: %s", server.name, command, exc)
+        container.stop(timeout=STOP_SECONDS)
 
     def restart(self, name: str) -> Server:
         server = self.find(name)
         self._check_not_busy(server)
         if not server.running:
             raise BotError(f"**{server.name}** is stopped. Use `/start` instead.")
-        self.client.containers.get(server.container_id).restart(timeout=STOP_SECONDS)
+        self.shut_down(server)
+        self._start(server.container_id)
         return server
 
     def _start(self, container_id: str) -> None:
@@ -1129,7 +1144,7 @@ class Servers:
         with self._lock:
             server, template, _ = self.current_settings(name, user_id, is_admin)
             if server.running:
-                self.client.containers.get(server.container_id).stop(timeout=STOP_SECONDS)
+                self.shut_down(server)
             try:
                 self._rebuild(server, template, values)
             except BotError:
@@ -1269,7 +1284,7 @@ class Servers:
             server = self.find_owned(name, user_id, is_admin, "delete")
             container = self.client.containers.get(server.container_id)
             if server.running:
-                container.stop(timeout=STOP_SECONDS)
+                self.shut_down(server)
             container.remove()
             source = self.folder / server.name
             target = self.folder / "_deleted" / f"{server.name}-{time.strftime('%Y%m%d-%H%M%S')}"

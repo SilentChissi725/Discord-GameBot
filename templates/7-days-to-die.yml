@@ -11,6 +11,10 @@ ports: [26900/tcp, 26900/udp, 26901/udp, 26902/udp]
 memory: 12g
 cpus: 4
 ready_log: StartGame done
+# This server ignores the signal that Docker sends, so it is told to save and stop. Without a
+# password, the game only accepts such commands from inside its own container.
+before_stop:
+  - timeout 20 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081; sleep 1; echo saveworld >&3; sleep 4; echo shutdown >&3; sleep 1'
 backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again if it is missing
 env:
   GAME_ID: 294420
@@ -29,7 +33,9 @@ files:
       <property name="ServerDisabledNetworkProtocols" value="SteamNetworking"/>
       <property name="ServerMaxPlayerCount" value="{{MAX_PLAYERS}}"/>
       <property name="WebDashboardEnabled" value="false"/>
-      <property name="TelnetEnabled" value="false"/>
+      <property name="TelnetEnabled" value="true"/>
+      <property name="TelnetPort" value="8081"/>
+      <property name="TelnetPassword" value=""/>
       <property name="UserDataFolder" value="/serverdata/serverfiles/User"/>
       <property name="GameWorld" value="{{GAME_WORLD}}"/>
       <property name="WorldGenSeed" value="{{NAME}}"/>
