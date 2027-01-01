@@ -1125,6 +1125,35 @@ def test_a_tunnel_with_other_ports(world, client):
     assert seen("one")[1] == "-port 39580 -query 39582"  # that is not a port
 
 
+def test_admins_in_a_list_of_the_game(world, client):
+    """The real pattern of 7 Days to Die: our line changes, those of the game stay."""
+    t = mod.ConfigFile(world.path).get().templates["7-days-to-die"]
+    (path, find, put, late), = t.edits
+    assert late and path.endswith("serveradmin.xml")
+
+    def change(text, who):
+        new = game_files.new_text(path, put, {"ADMIN_STEAMID": who})
+        return re.sub(find, lambda _: new, text, count=1, flags=re.DOTALL)
+
+    empty = "<adminTools>\n<users>\n<!-- <user platform='Steam' name='x' /> -->\n</users>\n<whitelist></whitelist></adminTools>"
+    other = '<user platform="Steam" userid="7" name="Bob" permission_level="0" />'
+    line = '<user platform="Steam" userid="{}" name="GameBot" permission_level="0" />'
+    one = change(empty, "1" * 17)
+    assert one == empty.replace("<users>", "<users>" + line.format("1" * 17))
+    later = one.replace("<users>", "<users>\n" + other)
+    assert change(later, "2" * 17) == later.replace("1" * 17, "2" * 17)
+    assert change(later, "") == empty.replace("<users>", "<users>\n" + other)
+
+
+def test_files_in_the_folder_of_the_world(world, client):
+    world.path.write_text(MODDED.replace("      /data/cfg.xml: |", '      "/data/{{NAME}}/admins.json": |\n        {[["{{IDS}}": 1]]}\n      /data/cfg.xml: |'))
+    s = world()
+    s.create("modded", "one", ALICE, raw={"IDS": "111111"})
+    assert json.loads((world.games / "one/data/one/admins.json").read_text()) == {"111111": 1}
+    s.configure("one", ALICE, False, {"IDS": ""})
+    assert json.loads((world.games / "one/data/one/admins.json").read_text()) == {}
+
+
 def test_mod_lists_from_the_workshop(world, client):
     world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
     s = world()
@@ -1184,13 +1213,14 @@ def test_new_questions_do_not_undo_what_the_admin_did(world, client):
     assert "Players=9\n" in ini.read_text()
 
 
-def test_second_page_of_the_form():
-    options = "options: {" + ", ".join(f"A{n}: {{more: {str(n > 5).lower()}}}" for n in range(1, 11)) + "}"
+def test_more_pages_of_the_form():
+    options = "options: {" + ", ".join(f"A{n}: {{more: {str(n > 5).lower()}}}" for n in range(1, 16)) + "}"
     cfg = parse_config(POOLS, None, {"g.yml": GAME + options})
-    assert [o.more for o in cfg.templates["g"].options] == [False] * 5 + [True] * 5
+    assert [o.more for o in cfg.templates["g"].options] == [False] * 5 + [True] * 10
     for wrong, why in (
         (options.replace("A5: {more: false}", "A5: {more: true}"), "5 options at most"),
-        (options.replace("A5: {more: false}", "A5: {}").replace("true", "false"), "5 options at most"),
+        (options.replace("A6: {more: true}", "A6: {more: false}"), "5 options at most"),
+        ("options: {" + ", ".join(f"A{n}: {{}}" for n in range(6)) + "}", "5 options at most"),
         ("options: {A: {more: true, required: true}}", "cannot be required"),
     ):
         assert why in parse_config(POOLS, None, {"g.yml": GAME + wrong}).problems["g.yml"]

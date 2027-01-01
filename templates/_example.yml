@@ -40,7 +40,7 @@ env:
 
 # ---- Variables that friends fill in --------------------------------------------
 # Up to 5. They become the form in /create and /settings. The name is the variable.
-# Another 5 fit on the second page of /settings. Write "more: true" in those.
+# Another 10 fit on two more pages of /settings. Write "more: true" in those.
 
 options:
   DIFFICULTY:                    # a menu
@@ -99,6 +99,9 @@ options:
 # The game runs on the ports of its address, instead of on the ones above. Pass them on with
 # {{PORT}}, {{PORT2}} and so on, under "env" or "files".
 # same_ports: true
+
+# What to tell people when the server is up, below its address.
+# how_to_join: In the game, choose Join Game and then Connect to IP.
 
 # What to tell people if the game stops at its start. Left is a pattern for the log.
 # troubles: {'out of date': The mods are too old.}

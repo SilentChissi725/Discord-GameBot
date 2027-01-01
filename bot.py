@@ -210,7 +210,9 @@ class GameBot(discord.Client):
                     steady = 0
                     continue
             if steady >= 2:
-                text = f"🟢 **{server.name}** is up. {where(server)}"
+                template = self.servers.config.get().templates.get(server.template)
+                tip = f"\n{template.how_to_join}" if template and template.how_to_join else ""
+                text = f"🟢 **{server.name}** is up. {where(server)}{tip}"
                 break
             if status in ("stopped", "removed"):
                 text = f"⚫ **{server.name}** is no longer running."
@@ -315,22 +317,29 @@ class Pages(discord.ui.View):
 
     def __init__(self, title: str, options: tuple[Option, ...], values: dict[str, str], user_id: int, done):
         super().__init__(timeout=10 * 60)
-        self.title, self.options, self.values, self.user_id, self.done = title, options, values, user_id, done
+        self.title, self.values, self.user_id, self.done = title, values, user_id, done
+        more = [o for o in options if o.more]
+        self.pages = [[o for o in options if not o.more], more[:5], more[5:]]
+        if not self.pages[2]:
+            self.remove_item(self.even_more)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return interaction.user.id == self.user_id
 
-    async def show(self, interaction: discord.Interaction, more: bool) -> None:
-        page = [o for o in self.options if o.more is more]
-        await interaction.response.send_modal(OptionsForm(self.title, page, self.values, self.done))
+    async def show(self, interaction: discord.Interaction, page: int) -> None:
+        await interaction.response.send_modal(OptionsForm(self.title, self.pages[page], self.values, self.done))
 
     @discord.ui.button(label="Main settings", style=discord.ButtonStyle.primary)
     async def main(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await self.show(interaction, False)
+        await self.show(interaction, 0)
 
     @discord.ui.button(label="More settings", style=discord.ButtonStyle.secondary)
     async def more(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await self.show(interaction, True)
+        await self.show(interaction, 1)
+
+    @discord.ui.button(label="Even more settings", style=discord.ButtonStyle.secondary)
+    async def even_more(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await self.show(interaction, 2)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, _: discord.ui.Item) -> None:
         await answer_error(interaction, error)

@@ -12,6 +12,7 @@ same_ports: true
 memory: 12g
 cpus: 4
 ready_log: StartGame done
+how_to_join: In the game, choose **Join Game** and then **Connect to IP**. The search does not show this server.
 # This server ignores the signal that Docker sends, so it is told to save and stop. Without a
 # password, the game only accepts such commands from inside its own container.
 before_stop:
@@ -33,7 +34,7 @@ files:
   /serverdata/serverfiles/User/gamebot.xml: |
     <?xml version="1.0"?>
     <ServerSettings>
-      <property name="ServerName" value="{{NAME}}"/>
+      <property name="ServerName" value="{{SERVER_NAME|NAME}}"/>
       <property name="ServerPassword" value="{{PASSWORD}}"/>
       <property name="ServerPort" value="{{PORT}}"/>
       <property name="ServerVisibility" value="0"/>
@@ -53,7 +54,17 @@ files:
       <property name="LandClaimCount" value="{{LAND_CLAIMS}}"/>
       <property name="MaxSpawnedZombies" value="{{MAX_ZOMBIES}}"/>
     </ServerSettings>
+edits:
+  # The admin gets a line of their own, so that those added in the game stay.
+  /serverdata/serverfiles/User/Saves/serveradmin.xml:
+    - find: '<user [^>]*name="GameBot"[^>]*/>|(?<=<users>)(?!.*name="GameBot")'
+      put: '[[<user platform="Steam" userid="{{ADMIN_STEAMID}}" name="GameBot" permission_level="0" />]]'
+      late: true
 options:
+  SERVER_NAME:
+    label: Server name in the game (optional)
+    hint: What players see in the game. Empty is the name you gave it here.
+    match: '[^\x00-\x1f<>"]{1,60}'
   PASSWORD: {label: Password to join (optional), match: '[A-Za-z0-9_.!-]{1,50}'}
   GAME_WORLD:
     label: World
@@ -63,15 +74,21 @@ options:
     label: Sandbox code (optional)
     hint: 'Difficulty, loot, blood moons and so on. Copy it in the game: New Game, Sandbox Options.'
     match: '[A-Za-z0-9]{1,1000}'
+    more: true
   PLAYER_KILLING:
     label: Players can hurt each other
     choices: {0: 'No', 1: 'Only friends', 2: 'Only strangers', 3: 'Yes, everyone'}
+  ADMIN_STEAMID:
+    label: Your SteamID, to be admin (optional)
+    hint: 17 numbers. steamid.io shows yours. In the game, F1 opens the console for commands.
+    match: '\d{17}'
   EPIC:
     label: Crossplay and anti-cheat
     hint: Both need Epic, which sometimes refuses servers. Then the game does not start.
     choices:
       -crossplatform=None -serverplatforms=Steam,LAN -EACEnabled=false -ServerAllowCrossplay=false: 'Off (only for players on Steam)'
       -EACEnabled=true -ServerAllowCrossplay=true: 'On'
+    more: true
   MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?', more: true}
   WORLD_SIZE:
     label: Size of a random world

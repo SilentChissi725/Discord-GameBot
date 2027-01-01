@@ -153,7 +153,7 @@ protocols: [udp]
 memory: 6g
 env:                       # "Variables" that are always the same
   PUID: 99
-options:                   # variables that friends fill in: 5, and 5 more with "more: true"
+options:                   # variables that friends fill in: 5, and 10 more with "more: true"
   SERVER_NAME:
     label: Server name
     required: true
