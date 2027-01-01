@@ -921,7 +921,7 @@ def test_shipped_config_is_valid():
     assert cfg.share_ports is True and cfg.mod_uploads == "admins"
     assert (cfg.backup_hours, cfg.backup_keep) == (24, 3)
     for t in cfg.templates.values():
-        assert max(sum(o.more is page for o in t.options) for page in (False, True)) <= 5
+        assert sum(not o.more for o in t.options) <= 5 and sum(o.more for o in t.options) <= 10
         assert all(len(k) <= 100 and len(v) <= 100 for o in t.options for k, v in o.choices.items())
         for o in t.options:
             assert len(o.label) <= 45 and len(o.hint) <= 100, o
@@ -936,7 +936,7 @@ def test_built_in_settings_files_are_valid(key):
         for _, _, put, late in t.edits:
             made = game_files.new_text("a.xml", put, answers)
             assert "{{" not in made
-            if late:
+            if late and made:
                 ElementTree.fromstring(made)
         for path, text in t.files.items():
             made = game_files.new_text(path, text, answers)
@@ -1146,7 +1146,7 @@ def test_admins_in_a_list_of_the_game(world, client):
 
 
 def test_files_in_the_folder_of_the_world(world, client):
-    world.path.write_text(MODDED.replace("      /data/cfg.xml: |", '      "/data/{{NAME}}/admins.json": |\n        {[["{{IDS}}": 1]]}\n      /data/cfg.xml: |'))
+    world.path.write_text(MODDED.replace("      /data/cfg.xml: |", '      "/data/{{NAME}}/admins.json": |\n        {[["{{IDS}}": 1]]}\n      /data/cfg.xml: |').replace('39571: ""', '"39580-39582": row'))
     s = world()
     s.create("modded", "one", ALICE, raw={"IDS": "111111"})
     assert json.loads((world.games / "one/data/one/admins.json").read_text()) == {"111111": 1}
@@ -1243,6 +1243,9 @@ def test_settings_in_a_token():
         token = game_files.fill_env(t.env["VS_CONFIG_TOKEN"], Servers._answers(t, "one", values, (1,)))
         found = json.loads(base64.urlsafe_b64decode(token.removeprefix("v2.") + "=="))
         assert found["world"] == world and found["server"] == {"AllowPvP": False}
+    token = game_files.fill_env(t.env["VS_CONFIG_TOKEN"], Servers._answers(t, "one", t.clean({"ADMIN": "Some_One"}), (1,)))
+    found = json.loads(base64.urlsafe_b64decode(token.removeprefix("v2.") + "=="))
+    assert found["server"] == {"AllowPvP": True, "StartupCommands": "/op Some_One"}
 
 
 WORKSHOP = CONFIG + r"""

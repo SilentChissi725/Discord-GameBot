@@ -1,5 +1,12 @@
 # Changes
 
+## 0.16.0
+
+- 7 Days to Die: a field for the server's name in the game, and the bot says how to join. The game's search does not show servers behind a tunnel.
+- Become admin with a field on the form in 7 Days to Die, Vintage Story and Colony Survival. The other games with admins already had one.
+- `/settings` can have three pages. For 7 Days to Die, the sandbox code and crossplay are under **More settings** now.
+- `/setup ports` refuses a port that is in two lines.
+
 ## 0.15.0
 
 - The public port of a tunnel can differ from the port on your machine. Write it in the address, such as `12010-12012 play1.example.com:29928`, and the bot sets up each game for it. Servers you already have follow at their next `/start` or `/restart`.

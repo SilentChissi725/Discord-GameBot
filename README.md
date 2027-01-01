@@ -76,7 +76,7 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 
 | Game | Ports | Memory limit | Disk | Mods | Good to know |
 |---|---|---|---|---|---|
-| 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
+| 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | Join with **Connect to IP**, as the game's search does not show it. For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
 | Colony Survival | 1, TCP | 6 GB | 1 GB | `/mod-upload` | In the public list |
 | Conan Exiles | 3, UDP | 16 GB | 5 GB | Workshop links | In the public list. Uses 8 GB even when nobody plays. Mods have to be up to date, or the server does not start |
 | Core Keeper | none | 6 GB | 1 GB | Workshop links | Friends join with the code that the bot shows. Works for players on Steam |
@@ -86,7 +86,8 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 | Space Engineers | 1, UDP | 12 GB | 15 GB | Workshop links | In the public list. The first start takes 10 to 60 minutes. The CPU needs AVX2 |
 | Valheim | 2, UDP | 6 GB | 7 GB | Thunderstore links, `/mod-upload` | Mods that a mod needs come along |
 
-- `/settings` has a second page, **More settings**, with things like friendly fire, loot and the size of the world.
+- `/settings` has more pages, such as **More settings**, with things like loot and the size of the world.
+- **Admins:** fill in your SteamID or name on the form. Conan Exiles, Project Zomboid and Dragonwilds use an admin password instead. In Core Keeper, the first player to join becomes admin.
 - Players need most mods as well. The mod's page says so.
 - Mods that a Workshop mod needs are added to the list for you.
 - **Colony Survival:** Steam only gives these mods to people who own the game. Subscribe to the mod on your PC, zip its folder (`steamapps/workshop/content/366090/<number>`) and upload it. The bot switches it on.

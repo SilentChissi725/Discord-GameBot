@@ -253,7 +253,7 @@ def main() -> None:
 
     if ready:
         changed = {"PASSWORD": "other-67890"} if "PASSWORD" in raw else {}
-        changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key != "MOD_LOADER"}
+        changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key not in ("MOD_LOADER", "EPIC")}
         say("Changing:", changed)
         expected = upload(servers, key) or expected
         servers.configure("ci-test", 1, False, changed)
