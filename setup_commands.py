@@ -38,6 +38,7 @@ def parse_addresses(text: str) -> dict[str, str]:
     """Lines such as "7777-7779 play1.example.com". Spaces between the ports are fine too."""
     text = re.sub(r"[ \t]*([,-])[ \t]*(?=\d)", r"\1", text)
     found: dict[str, str] = {}
+    taken: set[int] = set()
     for written, address in parse_lines(text).items():
         try:
             ports = parse_ports(written)
@@ -47,6 +48,12 @@ def parse_addresses(text: str) -> dict[str, str]:
             raise BotError(f"`{written[:100]}`: use ports from 1024 up. The lower ones belong to the system.")
         if ports_text(ports) in found:
             raise BotError(f"`{written[:100]}` is there twice.")
+        if twice := taken & set(ports):
+            raise BotError(
+                f"Port {min(twice)} is in two lines. Every line needs ports of its own, "
+                "such as 12010-12012 and then 12013-12015."
+            )
+        taken |= set(ports)
         found[ports_text(ports)] = address
     if len(found) > 25:
         raise BotError("25 addresses is the most that Discord can show in a list.")

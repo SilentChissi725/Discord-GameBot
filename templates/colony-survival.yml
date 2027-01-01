@@ -28,6 +28,9 @@ env:
   GAME_PARAMS: +server.gameport {{PORT}} +server.maxplayers {{MAX_PLAYERS}} +server.password {{PASSWORD}}
   UID: 99
   GID: 100
+files:
+  /serverdata/serverfiles/gamedata/savegames/{{NAME}}/permissionusers.json: |
+    {[["{{ADMIN_STEAMID}}": {"includes": ["god"]}]]}
 options:
   PASSWORD:
     label: Password to join
@@ -35,3 +38,7 @@ options:
     match: '[A-Za-z0-9_-]{4,50}'
     required: true
   MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?'}
+  ADMIN_STEAMID:
+    label: Your SteamID, to be admin (optional)
+    hint: 17 numbers. steamid.io shows yours.
+    match: '\d{17}'

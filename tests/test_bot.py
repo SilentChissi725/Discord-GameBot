@@ -217,8 +217,14 @@ def test_every_built_in_form_fits_discord(game):
         assert len(data["title"]) <= 45 and 1 <= len(data["components"]) <= 5
         assert [c["type"] for c in data["components"]] == [18] * sum(not o.more for o in t.options)
         if any(o.more for o in t.options):
-            second = mod.OptionsForm(t.label, [o for o in t.options if o.more], {}, None).to_dict()
-            assert 1 <= len(second["components"]) <= 5
+            view = mod.Pages(t.label, t.options, {}, ADMIN, None)
+            assert sum(map(len, view.pages)) == len(t.options)
+            assert len(view.children) == sum(map(bool, view.pages))  # a button for each page
+            for page, button in enumerate(view.children):
+                i = interaction()
+                await button.callback(i)
+                form = i.response.send_modal.await_args.args[0]
+                assert list(form.fields) == [o.key for o in view.pages[page]] and 1 <= len(form.fields) <= 5
 
     asyncio.run(go())
 
@@ -494,7 +500,7 @@ def test_setup_ports_and_existing():
         b = fresh()
         b.load_commands(GUILD)
         form = await open_form(b, "ports")
-        for bad in ("abc x", "80 x", "25570 a b", "25570 a\n25570 b", "7779-7777 a", "7777-7779 a\n7777,7778,7779 b"):
+        for bad in ("abc x", "80 x", "25570 a b", "25570 a\n25570 b", "7779-7777 a", "7777-7779 a\n7777,7778,7779 b", "12010-12013 a\n12013-12015 b"):
             with pytest.raises(BotError):
                 await form.on_submit(answers(form, bad, ["yes"]))
         await form.on_submit(answers(form, "25570 play1.example.com\n\n 25571", ["yes"]))
@@ -576,6 +582,14 @@ def test_people_hear_why_a_game_does_not_start(monkeypatch):
     b = make()
     b.servers.trouble.return_value = "Something from an old log."
     assert "is up" in watch(monkeypatch, b, ["starting"] * 9)  # one long start is no trouble
+
+
+def test_people_hear_where_to_fill_in_the_address(monkeypatch):
+    b = make()
+    b.servers.config.get.return_value.templates = {SRV.template: NS(how_to_join="Choose **Connect to IP**.")}
+    assert watch(monkeypatch, b, ["running"] * 3).endswith("\nChoose **Connect to IP**.")
+    b.servers.config.get.return_value.templates = {}
+    assert "is up" in watch(monkeypatch, b, ["running"] * 3)
 
 
 def test_mods_that_need_a_second_start(monkeypatch):

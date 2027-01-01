@@ -58,7 +58,7 @@ ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
     *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
-    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names"),
+    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names", "how_to_join"),
 }
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more", "with_required"}
 LABEL = "gamebot."
@@ -203,6 +203,7 @@ class Template:
     mod_names: tuple[str, str, str] | None  # option with Workshop items, option for their mod IDs, how to write one
     troubles: dict[str, str]  # pattern for the log of a game that does not start -> what to tell people
     join_code: str | None  # variable for a code that players join with instead of an address
+    how_to_join: str  # where to fill in the address in the game
 
     def clean(self, raw: dict[str, str], stored: dict[str, str] | None = None) -> dict[str, str]:
         """`stored` are the answers of an existing server. A question that is new since then stays
@@ -344,9 +345,9 @@ def _parse_template(key: str, t: dict) -> Template:
         )
     if len(options) > MOST_FIELDS and not any((o or {}).get("more") for o in options.values()):
         raise ValueError("Discord forms hold 5 options at most. Put 'more: true' in the ones for the second page")
-    for page in (False, True):
-        if sum(bool((o or {}).get("more")) is page for o in options.values()) > MOST_FIELDS:
-            raise ValueError("Discord forms hold 5 options at most, so 5 and another 5 with 'more: true'")
+    for more, most in ((False, MOST_FIELDS), (True, 2 * MOST_FIELDS)):
+        if sum(bool((o or {}).get("more")) is more for o in options.values()) > most:
+            raise ValueError("Discord forms hold 5 options at most, so 5 and another 10 with 'more: true'")
     if wrong := [k for k, o in options.items() if (o or {}).get("more") and o.get("required")]:
         raise ValueError(f"option {wrong[0]}: /create does not ask for it, so it cannot be required")
     data = t["data"]
@@ -445,6 +446,7 @@ def _parse_template(key: str, t: dict) -> Template:
         before_stop=tuple(str(c) for c in t.get("before_stop") or []),
         owner=(int(owner[1]), int(owner[2] or owner[1])),
         join_code=str(t["join_code"]) if t.get("join_code") else None,
+        how_to_join=_text(t.get("how_to_join")).strip(),
     )
 
 
@@ -1356,7 +1358,7 @@ class Servers:
     ) -> None:
         """The game's settings files. With `before`, only what was answered differently changes."""
         for path, text in t.files.items():
-            parts = self._place(t, path)
+            parts = self._place(t, game_files.new_text(path, path, answers))
             with self._open_path(name, parts[:-1], t.owner) as fd:
                 now = self._read_file(fd, parts[-1])
                 if now is None:

@@ -28,6 +28,8 @@ ANSWERS = {
     "RSDW_OWNER_ID": "0002aabbccddeeff00112233445566ff",
     "ADMINLIST_IDS": "76561197960287930",
     "BEPINEX": "true",
+    "SERVER_NAME": "Ci's Test & Server",
+    "ADMIN_STEAMID": "76561197960287930",
 }
 LINKS = {  # real mods; only for looking at whether they arrive
     "conan-exiles": ("WS_CONTENT", "https://steamcommunity.com/sharedfiles/filedetails/?id=3725018456", "3725018456"),
@@ -159,12 +161,14 @@ def wait(servers, client, minutes: int) -> bool:
 
 
 def show_files(servers, template) -> None:
-    for path in template.files:
+    os.system(f"cd {servers.folder}/ci-test; cat world/Saves/serveradmin.xml Playerdata/playerdata.json; grep -i StartupC serverconfig.json; ls -la world/ci-test; find . -name 'permission*'")
+    for path, text_of in template.files.items():
+        path = path.replace("{{NAME}}", "ci-test")
         inside = max((d for d in template.data if path.startswith(d + "/")), key=len)
         file = servers.folder / "ci-test" / template.data[inside] / path[len(inside) + 1 :]
         text = file.read_text() if file.exists() else "MISSING"
         if len(text) > 3000:  # the game added its own settings; show only ours
-            ours = [re.sub(r"\s", "", x).split("{{")[0] for x in template.files[path].split("\n") if "{{" in x]
+            ours = [re.sub(r"\s", "", x).split("{{")[0] for x in text_of.split("\n") if "{{" in x]
             text = "\n".join(x for x in text.split("\n") if re.sub(r"\s", "", x).startswith(tuple(ours)))
         say(f"--- {path}\n{text}")
 
@@ -184,6 +188,8 @@ def main() -> None:
         config.write_text(f'port_pools: {{all: {{"{ports}": "{public}"}}, vintagestory: {{"{ports}": "{public}"}}}}\n')
     servers = mod.Servers(client, mod.ConfigFile(config), folder, str(folder))
     raw = {o.key: ANSWERS[o.key] for o in template.options if o.key in ANSWERS}
+    if key == "vintage-story":
+        raw["ADMIN"] = "Tyron"
     expected = None
     if key in LINKS:
         raw[LINKS[key][0]], expected = LINKS[key][1:]
@@ -247,7 +253,7 @@ def main() -> None:
 
     if ready:
         changed = {"PASSWORD": "other-67890"} if "PASSWORD" in raw else {}
-        changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key != "MOD_LOADER"}
+        changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key not in ("MOD_LOADER", "EPIC")}
         say("Changing:", changed)
         expected = upload(servers, key) or expected
         servers.configure("ci-test", 1, False, changed)

@@ -15,7 +15,7 @@ env:
   VS_CONFIG_TOKEN: >-
     v2.<<json {"world": {[["Seed": "{{SEED}}"]]}, "worldConfiguration": {"gameMode": "{{GAME_MODE}}",
     "deathPunishment": "{{DEATH}}", "creatureHostility": "{{CREATURES}}", "temporalStorms": "{{STORMS}}"},
-    "server": {"AllowPvP": {{PVP}}}}>>
+    "server": {"AllowPvP": {{PVP}}[[, "StartupCommands": "/op {{ADMIN}}"]]}}>>
   VS_WHITELIST_MODE: 1   # 1 = everyone may join, 2 = only players on the whitelist
   PUID: 99
   PGID: 100
@@ -35,6 +35,10 @@ options:
       '([\w-]+@[\w.-]+|[\w-]+)': VS_MODS
   VS_PASSWORD:
     label: Password to join (optional)
+  ADMIN:
+    label: Your Vintage Story name, to be admin
+    hint: Optional. Lets you use commands in the game.
+    match: '[A-Za-z0-9_-]{2,30}'
   GAME_MODE:
     label: Game mode
     hint: Only counts for a new world.
@@ -43,6 +47,7 @@ options:
     label: Creatures
     hint: Only counts for a new world.
     choices: {aggressive: Dangerous (normal), passive: Only when attacked, 'off': Harmless}
+    more: true
   VS_MAX_CLIENTS: {label: Most players at once, default: 16, match: '[1-9]\d?', more: true}
   PVP:
     label: Players can hurt each other
