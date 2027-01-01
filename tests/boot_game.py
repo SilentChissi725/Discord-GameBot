@@ -275,13 +275,12 @@ def main() -> None:
         servers.start("ci-test")
         if wait(servers, client, 25):
             say(f"READY again after {time.time() - began:.0f} seconds")
-            if key == "7-days-to-die":
+            if True:
                 container = client.containers.get("GameBot-ci-test")
                 log = container.logs().decode("utf-8", "replace")
-                say("Listing:", [x.strip()[:200] for x in log.split("\n") if re.search("GamePref.Server(Visib|Disabled|IsPub|Name)|GameServer|NET:|Unknown|Command line|arguments", x)][:30])
-                time.sleep(30)
-                for here in outside:
-                    say(f"Steam question on {here}:", ask_steam(here))
+                ip = urllib.request.urlopen("https://api.ipify.org", timeout=10).read().decode()
+                found = [x.strip()[:220].replace(ip, "HOME-IP") for x in log.split("\n") if ip in x or re.search("public ip|external ip|session|master server|register|heartbeat|advertis|Steam.*(log|connect)|EOS", x, re.I)]
+                say("Listing:", found[:30])
                 say("Steam's list:", steam_list())
         else:
             problems.append("not ready after a change of settings")
