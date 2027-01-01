@@ -60,7 +60,7 @@ TEMPLATE_KEYS = {
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
     *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names", "how_to_join"),
 }
-OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more", "with_required"}
+OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more", "with_required", "admin_only"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
 DOWNLOAD_SECONDS = 20 * 60
@@ -115,6 +115,7 @@ class Option:
     join: str = ","  # what the game wants between the items of a list
     with_required: bool = False  # add what the Steam Workshop says that a mod needs
     more: bool = False  # on the second page of /settings, and not in /create
+    admin_only: bool = False  # only admins of the bot see it and can change it
 
     def clean(self, value: str) -> str:
         value = value.strip()
@@ -330,6 +331,7 @@ def _parse_option(key: str, o: dict) -> Option:
         join=str(o.get("join") or ","),
         more=bool(o.get("more", False)),
         with_required=bool(o.get("with_required", False)),
+        admin_only=bool(o.get("admin_only", False)),
     )
     for pattern in (option.match, *option.images, *option.links):
         re.compile(pattern)
@@ -350,6 +352,8 @@ def _parse_template(key: str, t: dict) -> Template:
             raise ValueError("Discord forms hold 5 options at most, so 5 and another 10 with 'more: true'")
     if wrong := [k for k, o in options.items() if (o or {}).get("more") and o.get("required")]:
         raise ValueError(f"option {wrong[0]}: /create does not ask for it, so it cannot be required")
+    if wrong := [k for k, o in options.items() if (o or {}).get("admin_only") and not o.get("more")]:
+        raise ValueError(f"option {wrong[0]}: 'admin_only' needs 'more: true', because /create is for everyone")
     data = t["data"]
     read_only: tuple[str, ...] = ()
     if isinstance(data, dict):
@@ -1415,6 +1419,8 @@ class Servers:
     def configure(self, name: str, user_id: int, is_admin: bool, raw: dict[str, str]) -> Server:
         """Builds the container again with new settings. The world, port and owner stay."""
         server, template, stored = self.current_settings(name, user_id, is_admin)
+        if not is_admin:
+            raw = {k: v for k, v in raw.items() if k not in {o.key for o in template.options if o.admin_only}}
         values = self._looked_up(template, template.clean(raw, stored), stored)
         self._pull(template.image_for(values))
         with self._downloaded(template, values, server.name) as mods, self._lock:

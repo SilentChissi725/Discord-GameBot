@@ -1,5 +1,11 @@
 # Changes
 
+## 0.17.0
+
+- 7 Days to Die: **Show in the public server list** under `/settings`, off by default. Only admins of the bot see it, because the list shows the machine's home IP.
+- Templates: `admin_only: true` hides an option from everyone but the admins.
+- README: the playit container needs the network type **Host**.
+
 ## 0.16.0
 
 - 7 Days to Die: a field for the server's name in the game, and the bot says how to join. The game's search does not show servers behind a tunnel.

@@ -12,7 +12,7 @@ same_ports: true
 memory: 12g
 cpus: 4
 ready_log: StartGame done
-how_to_join: In the game, choose **Join Game** and then **Connect to IP**. The search does not show this server.
+how_to_join: In the game, choose **Join Game** and then **Connect to IP**. The number after the colon is the port.
 # This server ignores the signal that Docker sends, so it is told to save and stop. Without a
 # password, the game only accepts such commands from inside its own container.
 before_stop:
@@ -31,14 +31,17 @@ env:
   UID: 99
   GID: 100
 files:
+  # LISTED is empty or 2. That makes the visibility 0 (hidden) or 02 (public). A public server may
+  # also be joined through Steam itself, which works without open ports: "SteamNetworking2" is no
+  # protocol, so then nothing is turned off.
   /serverdata/serverfiles/User/gamebot.xml: |
     <?xml version="1.0"?>
     <ServerSettings>
       <property name="ServerName" value="{{SERVER_NAME|NAME}}"/>
       <property name="ServerPassword" value="{{PASSWORD}}"/>
       <property name="ServerPort" value="{{PORT}}"/>
-      <property name="ServerVisibility" value="0"/>
-      <property name="ServerDisabledNetworkProtocols" value="SteamNetworking"/>
+      <property name="ServerVisibility" value="0{{LISTED}}"/>
+      <property name="ServerDisabledNetworkProtocols" value="SteamNetworking{{LISTED}}"/>
       <property name="ServerMaxPlayerCount" value="{{MAX_PLAYERS}}"/>
       <property name="WebDashboardEnabled" value="false"/>
       <property name="TelnetEnabled" value="true"/>
@@ -89,6 +92,14 @@ options:
       -crossplatform=None -serverplatforms=Steam,LAN -EACEnabled=false -ServerAllowCrossplay=false: 'Off (only for players on Steam)'
       -EACEnabled=true -ServerAllowCrossplay=true: 'On'
     more: true
+  LISTED:
+    label: Show in the public server list
+    hint: Everyone can then see this machine's home IP. Set a password, and a name to search for.
+    choices:
+      '-': 'No'
+      2: 'Yes, show it to everyone'
+    more: true
+    admin_only: true
   MAX_PLAYERS: {label: Most players at once, default: 8, match: '[1-9]\d?', more: true}
   WORLD_SIZE:
     label: Size of a random world

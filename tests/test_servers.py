@@ -1154,6 +1154,42 @@ def test_files_in_the_folder_of_the_world(world, client):
     assert json.loads((world.games / "one/data/one/admins.json").read_text()) == {}
 
 
+def test_options_only_for_admins(world, client):
+    world.path.write_text(MODDED.replace("SIZE: {label: Size,", "SIZE: {label: Size, admin_only: true,").replace('39571: ""', '"39580-39582": row'))
+    s = world()
+    s.create("modded", "one", ALICE)
+    args = lambda: json.loads(s.find("one").values)["SIZE"]  # noqa: E731
+    s.configure("one", ALICE, False, {"SIZE": "5"})
+    assert args() == "3"  # someone without the button cannot change it either
+    s.configure("one", 999, True, {"SIZE": "5"})
+    s.configure("one", ALICE, False, {"IDS": "111111"})
+    assert args() == "5"  # and it stays when they change something else
+    wrong = "options: {A: {admin_only: true}}"
+    assert "needs 'more: true'" in parse_config(POOLS, None, {"g.yml": GAME + wrong}).problems["g.yml"]
+
+
+def test_public_list_is_off_and_for_admins():
+    t = parse_config(POOLS).templates["7-days-to-die"]
+    listed = next(o for o in t.options if o.key == "LISTED")
+    assert listed.admin_only and listed.default == "-"
+    (path, text), = t.files.items()
+
+    def answers(**values):
+        return Servers._answers(t, "one", t.clean(values), (1, 2, 3))
+
+    def found(made):
+        root = {p.get("name"): p.get("value") for p in ElementTree.fromstring(made)}
+        return int(root["ServerVisibility"]), root["ServerDisabledNetworkProtocols"]
+
+    hidden, public = answers(), answers(LISTED="2")
+    assert found(game_files.new_text(path, text, hidden)) == (0, "SteamNetworking")
+    assert found(game_files.new_text(path, text, public)) == (2, "SteamNetworking2")
+    old = game_files.new_text(path, text, hidden)  # a server from before the question
+    before = {**hidden, "LISTED": "\0"}
+    assert found(game_files.changed_text(path, text, public, before, old)) == (2, "SteamNetworking2")
+    assert game_files.changed_text(path, text, hidden, public, game_files.new_text(path, text, public)) == old
+
+
 def test_mod_lists_from_the_workshop(world, client):
     world.path.write_text(MODDED.replace('39571: ""', '"39580-39582": row'))
     s = world()

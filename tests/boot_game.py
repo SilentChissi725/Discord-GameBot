@@ -173,6 +173,19 @@ def show_files(servers, template) -> None:
         say(f"--- {path}\n{text}")
 
 
+def steam_list(seconds: int = 240) -> str:
+    """What Steam shows to the world for this machine's address."""
+    ip = urllib.request.urlopen("https://api.ipify.org", timeout=10).read().decode()
+    found = "nothing"
+    for _ in range(seconds // 20):
+        url = f"https://api.steampowered.com/ISteamApps/GetServersAtAddress/v1/?addr={ip}"
+        servers = json.load(urllib.request.urlopen(url, timeout=10))["response"].get("servers") or []
+        if servers:
+            return str([{k: v for k, v in s.items() if k != "steamid"} for s in servers]).replace(ip, "HOME-IP")
+        time.sleep(20)
+    return found
+
+
 def main() -> None:
     key = sys.argv[1]
     folder = Path(os.environ.get("GAMES", "/tmp/games"))
@@ -256,12 +269,20 @@ def main() -> None:
         changed |= {o.key: list(o.choices)[-1] for o in template.options if o.more and o.choices and o.key not in ("MOD_LOADER", "EPIC")}
         say("Changing:", changed)
         expected = upload(servers, key) or expected
-        servers.configure("ci-test", 1, False, changed)
+        servers.configure("ci-test", 1, True, changed)
         show_files(servers, template)
         began = time.time()
         servers.start("ci-test")
         if wait(servers, client, 25):
             say(f"READY again after {time.time() - began:.0f} seconds")
+            if key == "7-days-to-die":
+                container = client.containers.get("GameBot-ci-test")
+                log = container.logs().decode("utf-8", "replace")
+                say("Listing:", [x.strip()[:200] for x in log.split("\n") if re.search("GamePref.Server(Visib|Disabled|IsPub|Name)|GameServer|NET:|Unknown|Command line|arguments", x)][:30])
+                time.sleep(30)
+                for here in outside:
+                    say(f"Steam question on {here}:", ask_steam(here))
+                say("Steam's list:", steam_list())
         else:
             problems.append("not ready after a change of settings")
         print("\n".join(lines(client.containers.get("GameBot-ci-test"), 60)))

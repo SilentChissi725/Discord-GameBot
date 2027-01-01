@@ -76,7 +76,7 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 
 | Game | Ports | Memory limit | Disk | Mods | Good to know |
 |---|---|---|---|---|---|
-| 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | Join with **Connect to IP**, as the game's search does not show it. For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
+| 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | Join with **Connect to IP**. Admins can show it in the public server list under `/settings`, but the list gives everyone your home IP, and joining from it may not work behind a tunnel. For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
 | Colony Survival | 1, TCP | 6 GB | 1 GB | `/mod-upload` | In the public list |
 | Conan Exiles | 3, UDP | 16 GB | 5 GB | Workshop links | In the public list. Uses 8 GB even when nobody plays. Mods have to be up to date, or the server does not start |
 | Core Keeper | none | 6 GB | 1 GB | Workshop links | Friends join with the code that the bot shows. Works for players on Steam |
@@ -110,6 +110,8 @@ A server keeps its address until it is deleted. Several servers can share one, a
 In front are the ports on your machine. Behind them is the address exactly as friends type it, with the public port.
 
 **With playit.gg:** make one tunnel per address, of the type TCP+UDP, with port count 3. Choose the local port yourself, such as 12010. playit chooses the public port, such as 29928, and shows it on the tunnel's page. Three ports then link up in order: 29928 to 12010, 29929 to 12011 and 29930 to 12012.
+
+In Unraid, set **Network Type** of the playit container to **Host**, and use the IP address of your machine as the local address of the tunnels. With **Bridge**, Minecraft works but most other games cannot be joined, because on Docker 27 and older their answers get lost.
 
 Inside their container, games run on the public port, so that they also tell players the right one. Without a port in the address they use the ports in front. If an address is a list with gaps and the game needs a row, it uses its own ports instead.
 

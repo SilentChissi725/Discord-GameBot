@@ -268,6 +268,21 @@ def test_create_with_a_form(monkeypatch):
     asyncio.run(go())
 
 
+def test_only_admins_see_some_settings():
+    async def go():
+        seen = {}
+        for who, roles in (("friend", (PLAYER,)), ("admin", (ADMIN,))):
+            b = make()
+            b.servers.current_settings.return_value = (OTHER, GAMES["7-days-to-die"], {})
+            i = interaction(roles=roles)
+            await command(b, "settings").callback(i, "two")
+            view = i.response.send_message.await_args.kwargs["view"]
+            seen[who] = {o.key for page in view.pages for o in page}
+        assert seen["admin"] - seen["friend"] == {"LISTED"}
+
+    asyncio.run(go())
+
+
 def test_settings_form_shows_current_values():
     async def go():
         b = make()

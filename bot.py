@@ -617,11 +617,12 @@ def add_commands(bot: GameBot) -> None:
         found, template, values = await asyncio.to_thread(
             servers.current_settings, server, interaction.user.id, admin
         )
-        if any(o.more for o in template.options):
-            pages = Pages(found.name, template.options, values, interaction.user.id, save)
+        options = tuple(o for o in template.options if admin or not o.admin_only)
+        if any(o.more for o in options):
+            pages = Pages(found.name, options, values, interaction.user.id, save)
             await interaction.response.send_message(f"Settings of **{found.name}**", view=pages, ephemeral=True)
         else:
-            await interaction.response.send_modal(OptionsForm(found.name, template.options, values, save))
+            await interaction.response.send_modal(OptionsForm(found.name, options, values, save))
 
     @tree.command(name="backup", description="Save a copy of a server", guild=bot.guild)
     @app_commands.describe(server="Which server")

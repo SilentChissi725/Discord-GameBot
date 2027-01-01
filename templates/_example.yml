@@ -40,7 +40,8 @@ env:
 
 # ---- Variables that friends fill in --------------------------------------------
 # Up to 5. They become the form in /create and /settings. The name is the variable.
-# Another 10 fit on two more pages of /settings. Write "more: true" in those.
+# Another 10 fit on two more pages of /settings. Write "more: true" in those. With
+# "admin_only: true" as well, only the admins of the bot see them.
 
 options:
   DIFFICULTY:                    # a menu
