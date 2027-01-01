@@ -93,7 +93,7 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 - **Colony Survival:** Steam only gives these mods to people who own the game. Subscribe to the mod on your PC, zip its folder (`steamapps/workshop/content/366090/<number>`) and upload it. The bot switches it on.
 - **Dragonwilds:** only mods made of `.pak`, `.ucas` and `.utoc` files work. Mods that need UE4SS do not, because the server runs on Linux.
 - To update mods, open `/settings` and save, or use `/restart` for Workshop mods.
-- Games in the public list show your home IP address there, whatever tunnel you use, and the game cannot turn that off. That is why their password is required. Friends join with the address from the bot, not from that list.
+- Some games are always in a public list, and cannot turn that off. That is why their password is required. A tunnel only carries players to your server; the server itself reports to the list over your own connection. So Space Engineers and Dragonwilds show your home IP there, and Conan Exiles probably does as well. Colony Survival goes through Steam's relay, which may hide it. Friends join with the address from the bot, not from that list.
 - Disk space is per server, because each has its own copy of the game. `/delete` keeps the world and removes the game.
 
 ### Addresses
