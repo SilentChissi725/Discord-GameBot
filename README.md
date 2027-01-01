@@ -94,6 +94,13 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 - **Dragonwilds:** only mods made of `.pak`, `.ucas` and `.utoc` files work. Mods that need UE4SS do not, because the server runs on Linux.
 - To update mods, open `/settings` and save, or use `/restart` for Workshop mods.
 - Some games are always in a public list, and cannot turn that off. That is why their password is required. A tunnel only carries players to your server; the server itself reports to the list over your own connection. So Space Engineers and Dragonwilds show your home IP there, and Conan Exiles probably does as well. Colony Survival goes through Steam's relay, which may hide it. Friends join with the address from the bot, not from that list.
+- **To hide your home IP from those lists, use a VPN.** You need a provider that gives you a WireGuard file.
+  1. In Unraid, open **Settings > VPN Manager > Import Config** and choose that file. Keep the type **VPN tunneled access for Docker**, press **Apply** and set the tunnel to **Active**.
+  2. Put `vpn: {network: wg0, dns: 8.8.8.8}` in `config.yml`, with the name of that tunnel and the DNS server from the file.
+  3. Run `/setup status`. It warns you if the VPN shows the same IP as your machine.
+  4. Use `/restart` on servers that were already running.
+
+  Only games in a public list use the VPN, and they do not start without it. Friends still join through playit. For that, playit has to be on the network type **Host** with the IP address of your machine as the local address, not `127.0.0.1`.
 - Disk space is per server, because each has its own copy of the game. `/delete` keeps the world and removes the game.
 
 ### Addresses

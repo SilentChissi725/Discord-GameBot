@@ -9,6 +9,7 @@ data:
   /serverdata/serverfiles/User: world
 ports: [26900/tcp, 26900/udp, 26901/udp, 26902/udp]
 same_ports: true
+listed: LISTED
 memory: 12g
 cpus: 4
 ready_log: StartGame done

@@ -1,5 +1,11 @@
 # Changes
 
+## 0.18.0
+
+- Hide your home IP from public server lists with a VPN: `vpn` in `config.yml`. It is for Conan Exiles, Space Engineers, Dragonwilds and Colony Survival, and for 7 Days to Die when it is listed. Without the VPN these then do not start. Off unless you set it.
+- `/setup status` tests whether that VPN really shows another IP.
+- Templates: `listed` says that a game tells a public list about itself.
+
 ## 0.17.0
 
 - 7 Days to Die: **Show in the public server list** under `/settings`, off by default. Only admins of the bot see it, because the list shows the machine's home IP.

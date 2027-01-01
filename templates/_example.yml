@@ -101,6 +101,10 @@ options:
 # {{PORT}}, {{PORT2}} and so on, under "env" or "files".
 # same_ports: true
 
+# Does the game tell a public list about itself? If the admin has set up a VPN in config.yml, the
+# server then uses it. Instead of true, this can be the name of an option that turns the list on.
+# listed: true
+
 # What to tell people when the server is up, below its address.
 # how_to_join: In the game, choose Join Game and then Connect to IP.
 

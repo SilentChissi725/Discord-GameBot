@@ -8,6 +8,7 @@ data:
 port: 27016
 protocols: [tcp]
 same_ports: true
+listed: true
 memory: 6g
 cpus: 3
 ready_log: '[MasterServer] Registered'

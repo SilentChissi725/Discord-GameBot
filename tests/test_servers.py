@@ -11,6 +11,7 @@ import time
 import urllib.error
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs
 from xml.etree import ElementTree
 
@@ -1188,6 +1189,116 @@ def test_public_list_is_off_and_for_admins():
     before = {**hidden, "LISTED": "\0"}
     assert found(game_files.changed_text(path, text, public, before, old)) == (2, "SteamNetworking2")
     assert game_files.changed_text(path, text, hidden, public, game_files.new_text(path, text, public)) == old
+
+
+LISTED = CONFIG + r"""
+  always:
+    label: Game in a public list
+    image: busybox:1
+    data: /data
+    port: 7777
+    port_pool: small
+    memory: 64m
+    listed: true
+  sometimes:
+    label: Game that can be in a list
+    image: busybox:1
+    data: /data
+    port: 7778
+    port_pool: small
+    memory: 64m
+    listed: SHOW
+    options: {SHOW: {label: Show, choices: {'-': 'No', 2: 'Yes'}}}
+"""
+
+
+def test_listed_games_go_through_the_vpn(world, client):
+    with_vpn = LISTED + "\nvpn: {network: gamebot-test-vpn, dns: 9.9.9.9}\n"
+
+    def network(name):
+        c = client.containers.get(f"GameBot-{name}")
+        return c.attrs["HostConfig"]["NetworkMode"], c.attrs["HostConfig"]["Dns"] or [], list(c.attrs["NetworkSettings"]["Networks"])
+
+    vpn = ("gamebot-test-vpn", ["9.9.9.9"], ["gamebot-test-vpn"])
+    world.path.write_text(LISTED)
+    s = world()
+    s.create("always", "one", ALICE)
+    assert network("one")[1:] == ([], ["bridge"])
+    (world.games / "one/save").write_text("world")
+
+    world.path.write_text(with_vpn)
+    s = world()
+    was = client.containers.get("GameBot-one").id
+    with pytest.raises(BotError, match="VPN for this game is off"):  # never over our own connection
+        s.restart("one")
+    assert client.containers.get("GameBot-one").id == was and not s.find("one").running
+    with pytest.raises(BotError, match="VPN for this game is off"):
+        s.start("one")
+    with pytest.raises(BotError, match="VPN for this game is off"):
+        s.create("always", "two", ALICE)
+    assert not (world.games / "two").exists()
+    assert "no Docker network `gamebot-test-vpn`" in s.vpn_problem()
+
+    net = client.networks.create("gamebot-test-vpn")
+    try:
+        s.start("one")
+        assert network("one") == vpn and (world.games / "one/save").read_text() == "world"
+        assert set(client.containers.get("GameBot-one").ports) and s.find("one").running
+        same = client.containers.get("GameBot-one").id
+        s.restart("one")
+        assert client.containers.get("GameBot-one").id == same
+        s.stop("one")
+
+        s.create("sometimes", "three", ALICE)
+        assert network("three")[2] == ["bridge"]  # not in the list, so nothing to hide
+        s.configure("three", ALICE, True, {"SHOW": "2"})
+        assert network("three") == vpn
+        s.configure("three", ALICE, True, {"SHOW": "-"})
+        assert network("three")[1:] == ([], ["bridge"])
+
+        world.path.write_text(LISTED + "\n\n")  # the admin no longer wants the VPN
+        s = world()
+        s.stop("three")
+        s.start("one")
+        assert network("one")[1:] == ([], ["bridge"])
+    finally:
+        for c in client.containers.list(all=True, filters={"network": "gamebot-test-vpn"}):
+            c.remove(force=True)
+        net.remove()
+
+
+def test_vpn_is_compared_with_our_own_address(world, client, monkeypatch):
+    world.path.write_text(LISTED + "\nvpn: {network: gamebot-test-vpn2}\n")
+    s = world()
+    net = client.networks.create("gamebot-test-vpn2")
+    try:
+        monkeypatch.setattr("servers.urllib.request.urlopen", lambda url, timeout: io.BytesIO(b"198.51.100.7"))
+        monkeypatch.setattr("servers.find_own_container", lambda c: SimpleNamespace(image=SimpleNamespace(id="me")))
+        for there, why in (
+            ("198.51.100.7\n", "is not a VPN"),
+            ("203.0.113.9\n", None),
+            ("Traceback ...\nURLError: timed out\n", "does not reach the internet"),
+        ):
+            def helper(image, command, volumes, network, dns, there=there):
+                assert (image, network, dns) == ("me", "gamebot-test-vpn2", ["8.8.8.8"])
+                return there
+
+            monkeypatch.setattr(s, "_helper", helper)
+            found = s.vpn_problem()
+            assert found is None if why is None else why in found
+    finally:
+        net.remove()
+
+
+def test_vpn_settings():
+    assert parse_config(POOLS).vpn is None
+    assert parse_config(POOLS + "\nvpn: {network: wg0}\n").vpn == mod.Vpn("wg0", "8.8.8.8")
+    for wrong in ("wg0", "{network: host}", "{network: bridge}", "{dns: 8.8.8.8}", "{network: 'container:x'}", "{network: wg0, dns: here}", "{net: wg0}"):
+        with pytest.raises(ValueError):
+            parse_config(POOLS + f"\nvpn: {wrong}\n")
+    always = {k for k, t in parse_config(POOLS).templates.items() if t.listed is True}
+    assert always == {"conan-exiles", "space-engineers", "dragonwilds", "colony-survival"}
+    assert "listed must be" in parse_config(POOLS, None, {"g.yml": GAME + "listed: NOPE"}).problems["g.yml"]
 
 
 def test_mod_lists_from_the_workshop(world, client):

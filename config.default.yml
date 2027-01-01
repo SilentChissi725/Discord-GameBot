@@ -28,6 +28,12 @@ port_pools:
 # your machine, so only choose this if you trust everyone with the role.
 mod_uploads: admins
 
+# Some games always tell a public list about themselves, and that list then shows your home IP.
+# With a VPN it shows the IP of the VPN. "network" is the VPN's own Docker network (in Unraid:
+# the name of the tunnel under Settings > VPN Manager) and "dns" the DNS server of the VPN.
+# Without that network those games do not start. Friends join through your tunnel as before.
+# vpn: {network: wg0, dns: 8.8.8.8}
+
 # Backups of the servers that the bot made.
 backups:
   every_hours: 24   # 0 turns automatic backups off
