@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ import stat
 import tempfile
 import threading
 import time
+import urllib.request
 import zipfile
 import zlib
 from dataclasses import dataclass, replace
@@ -58,12 +60,13 @@ ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
     *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
-    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names", "how_to_join"),
+    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names", "how_to_join", "listed"),
 }
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more", "with_required", "admin_only"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
 DOWNLOAD_SECONDS = 20 * 60
+WHAT_IS_MY_IP = "https://api.ipify.org"
 RESTART = {"Name": "unless-stopped"}
 LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
@@ -205,6 +208,7 @@ class Template:
     troubles: dict[str, str]  # pattern for the log of a game that does not start -> what to tell people
     join_code: str | None  # variable for a code that players join with instead of an address
     how_to_join: str  # where to fill in the address in the game
+    listed: bool | str  # tells a public list about itself: always, or only with an answer to this option
 
     def clean(self, raw: dict[str, str], stored: dict[str, str] | None = None) -> dict[str, str]:
         """`stored` are the answers of an existing server. A question that is new since then stays
@@ -221,6 +225,25 @@ class Template:
 
 
 @dataclass(frozen=True)
+class Vpn:
+    """A Docker network that sends what comes out of a container through a VPN, such as Unraid's wg0."""
+
+    network: str
+    dns: str
+
+
+def _parse_vpn(raw) -> Vpn | None:
+    if not raw:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"network", "dns"}:
+        raise ValueError("vpn must look like {network: wg0, dns: 8.8.8.8}")
+    network = str(raw.get("network") or "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", network) or network in ("bridge", "host", "none", "default"):
+        raise ValueError("vpn: network must be the name of the VPN's own Docker network, such as wg0")
+    return Vpn(network, str(ipaddress.ip_address(str(raw.get("dns") or "8.8.8.8"))))
+
+
+@dataclass(frozen=True)
 class Config:
     templates: dict[str, Template]
     pools: dict[str, dict[Ports, str]]  # each entry is one address with one or more ports
@@ -230,6 +253,7 @@ class Config:
     backup_hours: float  # 0 = only by hand
     backup_keep: int
     problems: dict[str, str]  # game file -> what is wrong with it
+    vpn: Vpn | None = None  # for games that tell a public list about themselves
 
 
 def _text(value) -> str:
@@ -341,6 +365,9 @@ def _parse_option(key: str, o: dict) -> Option:
 def _parse_template(key: str, t: dict) -> Template:
     _check_keys("", t, TEMPLATE_KEYS)
     options = dict(t.get("options") or {})
+    listed = t.get("listed", False)
+    if not isinstance(listed, bool) and listed not in options:
+        raise ValueError("listed must be true, false or the name of an option")
     if t.get("player_env"):  # from the first version of the bot
         options.setdefault(
             t["player_env"], {"label": "Your Minecraft username", "match": "[A-Za-z0-9_]{3,16}"}
@@ -451,6 +478,7 @@ def _parse_template(key: str, t: dict) -> Template:
         owner=(int(owner[1]), int(owner[2] or owner[1])),
         join_code=str(t["join_code"]) if t.get("join_code") else None,
         how_to_join=_text(t.get("how_to_join")).strip(),
+        listed=listed,
     )
 
 
@@ -508,6 +536,7 @@ def parse_config(
         mod_uploads = str(raw.get("mod_uploads", "admins"))
         if mod_uploads not in ("admins", "owners", "nobody"):
             raise ValueError("mod_uploads must be admins, owners or nobody")
+        vpn = _parse_vpn(raw.get("vpn"))
         backups = raw.get("backups") or {}
         backup_hours, backup_keep = float(backups.get("every_hours", 24)), int(backups.get("keep", 3))
         if backup_hours < 0 or backup_keep < 1:
@@ -585,7 +614,7 @@ def parse_config(
                 templates[key] = template
     except MISTAKES as exc:
         raise ValueError(_why(exc)) from exc
-    return Config(templates, pools, existing, share_ports, mod_uploads, backup_hours, backup_keep, problems)
+    return Config(templates, pools, existing, share_ports, mod_uploads, backup_hours, backup_keep, problems, vpn)
 
 
 class ConfigFile:
@@ -978,7 +1007,7 @@ class Servers:
             container.reload()
             # After a failed start, some Docker versions start the container without its ports,
             # and keep doing so. _start_or_rebuild repairs that.
-            on_bridge = container.attrs["HostConfig"]["NetworkMode"] in ("default", "bridge")
+            on_bridge = container.attrs["HostConfig"]["NetworkMode"] in ("default", "bridge") or f"{LABEL}vpn" in container.labels
             if wanted and on_bridge and container.attrs["State"]["Running"]:
                 if not set(_bindings(container.attrs["NetworkSettings"].get("Ports"))):
                     container.stop(timeout=10)
@@ -1010,6 +1039,10 @@ class Servers:
         if server.owner_id is None or not template:
             return server.container_id
         container = self.client.containers.get(server.container_id)
+        network = self._network(template, json.loads(server.values)).get("network", "")
+        if network != container.labels.get(f"{LABEL}vpn", ""):
+            self._rebuild(server, template, json.loads(server.values))  # no other way: it could show the home IP
+            return self.find(server.name).container_id
         wanted = {inside for inside, folder in template.data.items() if template.mods and folder == template.mods.folder}
         old = bool(wanted - {m["Destination"] for m in container.attrs["Mounts"]})
         try:
@@ -1021,6 +1054,44 @@ class Servers:
         except BotError as exc:
             log.warning("%s starts the way it was: %s", server.name, exc)
         return self.find(server.name).container_id
+
+    def _network(self, t: Template, values: dict[str, str]) -> dict:
+        """Public lists show the address that a server calls from. With a VPN, that is the VPN's.
+        Without its network the server must not run, because then it would be the home address."""
+        vpn = self.config.get().vpn
+        listed = t.listed if isinstance(t.listed, bool) else values.get(t.listed, "") not in ("", NOTHING)
+        if not vpn or not listed:
+            return {}
+        try:
+            self.client.networks.get(vpn.network)
+        except NotFound as exc:
+            raise BotError("The VPN for this game is off, so it cannot run now. Ask an admin to turn it on.") from exc
+        return {"network": vpn.network, "dns": [vpn.dns]}
+
+    def vpn_problem(self) -> str | None:
+        """Compares the address that a container gets on the VPN's network with our own."""
+        vpn = self.config.get().vpn
+        if not vpn:
+            return None
+        try:
+            self.client.networks.get(vpn.network)
+        except NotFound:
+            return f"There is no Docker network `{vpn.network}` for the VPN. Games in a public list cannot start."
+        ask = f"import urllib.request as r; print(r.urlopen('{WHAT_IS_MY_IP}', timeout=10).read().decode())"
+        try:
+            with urllib.request.urlopen(WHAT_IS_MY_IP, timeout=10) as answer:
+                home = answer.read().decode().strip()
+            there = self._helper(
+                find_own_container(self.client).image.id, ["python", "-c", ask], {}, network=vpn.network, dns=[vpn.dns]
+            )
+        except (OSError, DockerException, BotError) as exc:
+            log.warning("Could not test the VPN: %s", exc)
+            return "Could not test the VPN. Try again later."
+        if home in there.split():
+            return f"`{vpn.network}` is not a VPN: it has the same public IP as this machine. Public lists would show it."
+        if not re.search(r"^[0-9a-f.:]{7,45}\s*$", there.strip()):
+            return f"The VPN on `{vpn.network}` does not reach the internet."
+        return None
 
     def _check_running_limit(self, leaving: Server | None = None) -> None:
         running = [s.name for s in self.list() if s.running and s != leaving]
@@ -1077,6 +1148,7 @@ class Servers:
 
         # Check first so nobody waits for a download that ends in "no", then again under the lock.
         self._check_can_create(template, name, owner_id, port)
+        self._network(template, values)
         self._pull(template.image_for(values))
         with self._downloaded(template, values) as mods, self._lock:
             slot = self._check_can_create(template, name, owner_id, port)
@@ -1163,7 +1235,8 @@ class Servers:
             env |= option.env(values.get(option.key, ""))
         if t.needs_minecraft_eula:
             env["EULA"] = "TRUE"
-        labels = {}
+        network = self._network(t, values)
+        labels = {f"{LABEL}vpn": network["network"]} if network else {}
         if t.join_code:
             code = code or "".join(randomness.choice(CODE_LETTERS) for _ in range(20))
             env[t.join_code] = labels[f"{LABEL}code"] = code
@@ -1195,6 +1268,7 @@ class Servers:
                 for p in protos
             },
             volumes=volumes,
+            **network,
             mem_limit=t.memory,
             memswap_limit=t.memory,
             nano_cpus=int(t.cpus * 1_000_000_000),
@@ -1455,6 +1529,7 @@ class Servers:
         """Swaps a stopped container for a new one. If that fails, the old one is put back."""
         old = self.client.containers.get(server.container_id)
         ports = self._ports_again(old, template)
+        self._network(template, values)  # says what is wrong before anything changes
         old.rename(f"{PREFIX}{server.name}-old")
         new = None
         try:
@@ -1673,7 +1748,7 @@ class Servers:
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    def _helper(self, image: str, command: list[str], volumes: dict) -> str:
+    def _helper(self, image: str, command: list[str], volumes: dict, **network) -> str:
         container = self.client.containers.run(
             image,
             command[1:],
@@ -1688,6 +1763,7 @@ class Servers:
             mem_limit="1g",
             pids_limit=512,
             labels={f"{LABEL}helper": "true", f"{LABEL}self": "false"},
+            **network,
         )
         try:
             deadline = time.monotonic() + DOWNLOAD_SECONDS

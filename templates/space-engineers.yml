@@ -12,6 +12,7 @@ data:
 port: 27016
 protocols: [udp]
 same_ports: true
+listed: true
 memory: 12g
 cpus: 4
 backup: {skip: [server, wine, steamcmd]}   # downloaded or made again if they are missing

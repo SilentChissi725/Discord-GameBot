@@ -1,0 +1,26 @@
+name: Probe
+on: {push: {branches: [vpn], paths: [.github/workflows/probe.yml]}}
+permissions: {contents: read}
+jobs:
+  vpn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy: {fail-fast: false, matrix: {docker: ["27", "29"]}}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run -d --privileged --name dind -v $PWD/.probe:/p docker:${{ matrix.docker }}-dind >/dev/null; sleep 15
+          H="docker exec dind"; D="$H docker"
+          $H apk add -q iproute2 wireguard-tools
+          IP=$($H hostname -i | cut -d' ' -f1)
+          # like Unraid: a network wg0 whose containers use their own routing table
+          $D network create wg0 --subnet 172.31.200.0/24 >/dev/null
+          $H ip link add wgx type dummy; $H ip addr add 10.9.9.2/32 dev wgx; $H ip link set wgx up
+          $H ip rule add from 172.31.200.0/24 lookup 200
+          $H ip route add default dev wgx table 200
+          $D run -d --name server --network wg0 -p 12012:28145/udp -p 12012:28145/tcp -v /p:/p python:3-alpine python /p/echo.py >/dev/null 2>&1; sleep 2
+          echo "CASE can the server reach the internet by itself"; $D exec server python -c "import socket; socket.setdefaulttimeout(4); socket.create_connection(('1.1.1.1',443)); print('   YES')" 2>&1 | tail -1
+          echo "CASE playit on host, asks the LAN address"; $D run --rm --network host -v /p:/p python:3-alpine python /p/ask.py $IP 2>&1 | grep "  "
+          echo "CASE playit on host, asks 127.0.0.1"; $D run --rm --network host -v /p:/p python:3-alpine python /p/ask.py 127.0.0.1
+          echo "CASE another computer at home"; python3 .probe/ask.py $IP
+          echo "LOG"; $D logs server

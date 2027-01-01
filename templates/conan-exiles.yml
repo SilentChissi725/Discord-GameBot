@@ -9,6 +9,7 @@ data:
 ports: 7777-7778,27015
 protocols: [udp]
 same_ports: true
+listed: true
 memory: 16g
 cpus: 4
 ready_log: LogServerStats

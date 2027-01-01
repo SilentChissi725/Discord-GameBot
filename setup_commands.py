@@ -294,6 +294,8 @@ class Setup(app_commands.Group):
             found.append("Minecraft is not offered until you accept its EULA in `/setup general`.")
         if trouble := servers.docker_problem():
             found.append(trouble)
+        if trouble := servers.vpn_problem():
+            found.append(trouble)
         there = {s.name for s in servers.list()}
         found += [f"There is no container called `{name[:100]}`." for name in cfg.existing if name not in there]
         if shutil.disk_usage(servers.folder).free < 10 * 1024**3:
