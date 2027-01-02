@@ -275,6 +275,10 @@ def main() -> None:
         servers.start("ci-test")
         if wait(servers, client, 25):
             say(f"READY again after {time.time() - began:.0f} seconds")
+            time.sleep(60)
+            os.system(f"bash tests/look_inside.sh {key}")
+            if os.environ.get("LOOK", "1"):
+                os._exit(0)
             if key == "7-days-to-die":
                 container = client.containers.get("GameBot-ci-test")
                 log = container.logs().decode("utf-8", "replace")

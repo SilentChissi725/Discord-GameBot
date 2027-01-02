@@ -62,4 +62,6 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
+          sudo apt-get install -yq tcpdump conntrack binutils >/dev/null
+          sudo sh -c "nohup tcpdump -i any -U -w /tmp/dns.pcap port 53 >/dev/null 2>&1 &"
           sudo OLD_MOD="$OLD_MOD" ADDRESS="$ADDRESS" PUBLIC="$PUBLIC" GAMES=/opt/gamebot-games MINUTES="$MINUTES" .venv/bin/python tests/boot_game.py "$GAME"
