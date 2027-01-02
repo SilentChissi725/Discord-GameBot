@@ -21,7 +21,7 @@ backup: {skip: [steamcmd, server]}   # the game itself; it is downloaded again i
 env:
   EXTERNAL_IP: 203.0.113.77
   GAME_ID: 443030
-  GAME_PARAMS: -Port={{PORT}} -QueryPort={{PORT3}} -MaxPlayers={{MAX_PLAYERS}} -EXTERNAL_IP=203.0.113.77
+  GAME_PARAMS: -Port={{PORT}} -QueryPort={{PORT3}} -MaxPlayers={{MAX_PLAYERS}} -KdsServerAddressOverride=203.0.113.77:29928
   UID: 99
   GID: 100
 files:
@@ -37,7 +37,8 @@ files:
     LogOnlineSession=VeryVerbose
     LogGameSession=VeryVerbose
     LogHttp=VeryVerbose
-    LogPlayFab=VeryVerbose
+    Network=VeryVerbose
+    LogServerStats=VeryVerbose
     LogReferenceFlsMatchmaking=VeryVerbose
   /serverdata/serverfiles/ConanSandbox/Saved/Config/LinuxServer/ServerSettings.ini: |
     [ServerSettings]

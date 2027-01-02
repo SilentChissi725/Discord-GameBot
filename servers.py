@@ -1270,6 +1270,7 @@ class Servers:
             volumes=volumes,
             **network,
             mem_limit=t.memory,
+            extra_hosts={"exiles-stats2.funcom.com": "127.0.0.1"} if t.key == "conan-exiles" else None,
             memswap_limit=t.memory,
             nano_cpus=int(t.cpus * 1_000_000_000),
             pids_limit=2048,
