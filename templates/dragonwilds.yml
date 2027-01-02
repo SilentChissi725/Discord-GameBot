@@ -16,7 +16,33 @@ cpus: 4
 ready_log: Engine is initialized
 mods: {folder: mods, files: [.pak, .ucas, .utoc, .zip], flat: true}   # "UE4SS" mods need a Windows server
 backup: {skip: [server]}     # the game itself; it is downloaded again if it is missing
+files:
+  /home/steam/rsdw-dedicated/RSDragonwilds/Saved/Config/LinuxServer/Engine.ini: |
+    [Core.Log]
+    LogOnline=VeryVerbose
+    LogOnlineSession=VeryVerbose
+    LogOnlineSubsystem=VeryVerbose
+    LogEOS=VeryVerbose
+    LogEOSSDK=VeryVerbose
+    LogEOSSessions=VeryVerbose
+    LogNetworkMatchmaker=VeryVerbose
+    LogDomMatcherSession=VeryVerbose
+    LogNetSessionSettings=VeryVerbose
+    LogOnlineServices=VeryVerbose
+  /home/steam/rsdw-dedicated/RSDragonwilds/Saved/Config/Linux/Engine.ini: |
+    [Core.Log]
+    LogOnline=VeryVerbose
+    LogOnlineSession=VeryVerbose
+    LogOnlineSubsystem=VeryVerbose
+    LogEOS=VeryVerbose
+    LogEOSSDK=VeryVerbose
+    LogEOSSessions=VeryVerbose
+    LogNetworkMatchmaker=VeryVerbose
+    LogDomMatcherSession=VeryVerbose
+    LogNetSessionSettings=VeryVerbose
+    LogOnlineServices=VeryVerbose
 env:
+  EOS_OVERRIDE_HOST_IP: 203.0.113.77
   RSDW_SERVER_NAME: '{{NAME}}'
   RSDW_WORLD_NAME: '{{NAME}}'
   RSDW_PORT: '{{PORT}}'
