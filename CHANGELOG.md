@@ -1,5 +1,13 @@
 # Changes
 
+## 0.19.0
+
+- RuneScape: Dragonwilds tells the public list the IP address of your tunnel instead of your home IP.
+- Conan Exiles should now stay out of the public list: the bot blocks the service that it tells its name. Admins can turn it on under `/settings`.
+- For these two the bot shows the IP address of your tunnel when the server is up. Conan Exiles does not take names.
+- Servers you already have follow at their next `/start` or `/restart`.
+- Templates: `{{PUBLIC_IP}}` in `env` and `how_to_join`, and `list_hosts` for what a game only contacts for its public list.
+
 ## 0.18.0
 
 - Hide your home IP from public server lists with a VPN: `vpn` in `config.yml`. It is for Conan Exiles, Space Engineers, Dragonwilds and Colony Survival, and for 7 Days to Die when it is listed. Without the VPN these then do not start. Off unless you set it.

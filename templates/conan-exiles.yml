@@ -9,7 +9,11 @@ data:
 ports: 7777-7778,27015
 protocols: [udp]
 same_ports: true
-listed: true
+listed: LISTED
+# The server only tells this one its name, so without it strangers cannot find it. Logging in goes
+# through others.
+list_hosts: [exiles-stats2.funcom.com]
+how_to_join: In the game, choose **Play Online** and then **Direct Connect**, and type `{{PUBLIC_IP}}`. This game does not take names.
 memory: 16g
 cpus: 4
 ready_log: LogServerStats
@@ -41,7 +45,7 @@ files:
 options:
   PASSWORD:
     label: Password to join
-    hint: This server is in the public list, so it needs one. Letters and numbers.
+    hint: Letters and numbers. Share it only with people who may join.
     match: '[A-Za-z0-9_.!-]{4,50}'
     required: true
   ADMIN_PASSWORD:
@@ -59,6 +63,12 @@ options:
   PVP:
     label: Players can hurt each other
     choices: {False: 'No', True: 'Yes'}
+  LISTED:
+    label: Show in the public server list
+    hint: Everyone can then see this machine's home IP, and joining from the list may not work.
+    choices: {'-': 'No', 1: 'Yes, show it to everyone'}
+    more: true
+    admin_only: true
   MAX_PLAYERS: {label: Most players at once, default: 20, match: '[1-9]\d?', more: true}
   RAIDS:
     label: Players can break each other's buildings

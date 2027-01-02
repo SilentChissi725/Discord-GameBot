@@ -210,8 +210,8 @@ class GameBot(discord.Client):
                     steady = 0
                     continue
             if steady >= 2:
-                template = self.servers.config.get().templates.get(server.template)
-                tip = f"\n{template.how_to_join}" if template and template.how_to_join else ""
+                tip = await asyncio.to_thread(self.servers.how_to_join, server)
+                tip = f"\n{tip}" if tip else ""
                 text = f"🟢 **{server.name}** is up. {where(server)}{tip}"
                 break
             if status in ("stopped", "removed"):
