@@ -1338,7 +1338,7 @@ def test_games_are_told_the_address_of_the_tunnel(world, client, monkeypatch):
     known["play1.example.com"] = ["1.0.0.1"]
     s.restart("one")
     assert env_of(client, "GameBot-one")["HOST_IP"] == "1.0.0.1"
-    s.stop("one")
+    s.delete("one", ALICE, True)
     known.clear()
     s.create("told", "two", ALICE)
     assert "HOST_IP" not in env_of(client, "GameBot-two")  # the game then looks for its own
