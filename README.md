@@ -78,7 +78,7 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 |---|---|---|---|---|---|
 | 7 Days to Die | 3, TCP and UDP | 12 GB | 17 GB | `/mod-upload` | Join with **Connect to IP**. Admins can show it in the public server list under `/settings`, but the list gives everyone your home IP, and joining from it may not work behind a tunnel. For difficulty, loot and blood moons, paste a **sandbox code** from the game: New Game, Sandbox Options. For players on Steam; crossplay can be turned on in the form |
 | Colony Survival | 1, TCP | 6 GB | 1 GB | `/mod-upload` | In the public list |
-| Conan Exiles | 3, UDP | 16 GB | 5 GB | Workshop links | In the public list. Uses 8 GB even when nobody plays. Mods have to be up to date, or the server does not start |
+| Conan Exiles | 3, UDP | 16 GB | 5 GB | Workshop links | Uses 8 GB even when nobody plays. Mods have to be up to date, or the server does not start |
 | Core Keeper | none | 6 GB | 1 GB | Workshop links | Friends join with the code that the bot shows. Works for players on Steam |
 | Factorio | 1, UDP | 4 GB | 1 GB | `/mod-upload` | |
 | Project Zomboid | 2, UDP | 11 GB | 8 GB | Workshop links | The bot looks up the names of the mods. You can correct them under **More settings** |
@@ -93,7 +93,12 @@ These come with the bot too. Each needs an address in `/setup ports` with at lea
 - **Colony Survival:** Steam only gives these mods to people who own the game. Subscribe to the mod on your PC, zip its folder (`steamapps/workshop/content/366090/<number>`) and upload it. The bot switches it on.
 - **Dragonwilds:** only mods made of `.pak`, `.ucas` and `.utoc` files work. Mods that need UE4SS do not, because the server runs on Linux.
 - To update mods, open `/settings` and save, or use `/restart` for Workshop mods.
-- Some games are always in a public list, and cannot turn that off. That is why their password is required. A tunnel only carries players to your server; the server itself reports to the list over your own connection. So Space Engineers and Dragonwilds show your home IP there, and Conan Exiles probably does as well. Colony Survival goes through Steam's relay, which may hide it. Friends join with the address from the bot, not from that list.
+- **Public lists:** some games tell a public list about themselves. A tunnel only carries players to your server, and the server reports to that list over your own connection, so the list can show your home IP.
+  - **RuneScape: Dragonwilds** is always listed. The bot gives it the IP address of your tunnel, so the list shows that one.
+  - **Conan Exiles** is hidden, because the bot blocks the one service that it tells its name. Admins can turn the list on under `/settings`. It then shows your home IP.
+  - **Space Engineers** is always listed, with your home IP.
+  - **Colony Survival** is always listed. It goes through Steam's relay, which may hide your home IP.
+  - Friends join with the address from the bot. Conan Exiles and Dragonwilds need the numbers of the IP address, which the bot shows when the server is up.
 - **To hide your home IP from those lists, use a VPN.** You need a provider that gives you a WireGuard file.
   1. In Unraid, open **Settings > VPN Manager > Import Config** and choose that file. Keep the type **VPN tunneled access for Docker**, press **Apply** and set the tunnel to **Active**.
   2. Put `vpn: {network: wg0, dns: 8.8.8.8}` in `config.yml`, with the name of that tunnel and the DNS server from the file.

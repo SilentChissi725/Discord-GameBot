@@ -11,12 +11,15 @@ ports: 7777,8888
 protocols: [udp]
 same_ports: true
 listed: true
+how_to_join: In the game, open **Worlds** and then **Direct**, and type `{{PUBLIC_IP}}`. Or search for the name under **Public**.
 memory: 8g
 cpus: 4
 ready_log: Engine is initialized
 mods: {folder: mods, files: [.pak, .ucas, .utoc, .zip], flat: true}   # "UE4SS" mods need a Windows server
 backup: {skip: [server]}     # the game itself; it is downloaded again if it is missing
 env:
+  # What the public list gives to players. Without this it is the home IP.
+  EOS_OVERRIDE_HOST_IP: '{{PUBLIC_IP}}'
   RSDW_SERVER_NAME: '{{NAME}}'
   RSDW_WORLD_NAME: '{{NAME}}'
   RSDW_PORT: '{{PORT}}'

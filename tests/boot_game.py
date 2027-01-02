@@ -196,6 +196,9 @@ def main() -> None:
     config_file = mod.ConfigFile(config)
     template = config_file.get().templates[key]
     public = os.environ.get("PUBLIC") or "test"  # what players type, such as play1.example.com:29928
+    if public.startswith("play1.example.com"):  # a name that really leads somewhere: to this machine
+        ip = urllib.request.urlopen("https://api.ipify.org", timeout=10).read().decode()
+        public = public.replace("play1.example.com", f"{ip}.sslip.io")
     ports = os.environ.get("ADDRESS") or ",".join(str(p) for p, _ in template.ports)
     if template.ports:
         config.write_text(f'port_pools: {{all: {{"{ports}": "{public}"}}, vintagestory: {{"{ports}": "{public}"}}}}\n')
@@ -275,6 +278,11 @@ def main() -> None:
         servers.start("ci-test")
         if wait(servers, client, 25):
             say(f"READY again after {time.time() - began:.0f} seconds")
+            time.sleep(75)
+            again = client.containers.get("GameBot-ci-test")
+            log = again.logs().decode("utf-8", "replace")
+            say("About the list:", [x.strip()[:200] for x in log.split("\n") if re.search("OVERRIDE_HOST_IP|exiles-stats|Successfully created session|websocket connected|unable to contact", x)][:12])
+            say("Blocked:", again.attrs["HostConfig"]["ExtraHosts"], "- people read:", servers.how_to_join(servers.find("ci-test")))
             if key == "7-days-to-die":
                 container = client.containers.get("GameBot-ci-test")
                 log = container.logs().decode("utf-8", "replace")

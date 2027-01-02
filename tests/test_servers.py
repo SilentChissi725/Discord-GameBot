@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -947,7 +948,7 @@ def test_built_in_settings_files_are_valid(key):
             elif made.startswith("<"):
                 ElementTree.fromstring(made)
         for value in t.env.values():
-            assert "{{" not in game_files.fill_env(value, answers)
+            assert "{{" not in game_files.fill_env(value.replace(mod.PUBLIC_IP, "1.2.3.4"), answers)
     assert not t.ports or t.join_code is None
     if "public list" in str(t):  # strangers see these, so nobody may forget the password
         assert next(o for o in t.options if "PASSWORD" in o.key).required
@@ -1290,6 +1291,90 @@ def test_vpn_is_compared_with_our_own_address(world, client, monkeypatch):
         net.remove()
 
 
+TUNNEL = CONFIG.replace('39571: ""', '"39580-39582": "play1.example.com:29928"') + r"""
+  told:
+    label: Game that is told its address
+    image: busybox:1
+    data: /data
+    ports: 7777,7779
+    port_pool: small
+    memory: 64m
+    same_ports: true
+    env: {HOST_IP: '{{PUBLIC_IP}}'}
+    how_to_join: 'Type `{{PUBLIC_IP}}`.'
+  hidden:
+    label: Game with a list of its own
+    image: busybox:1
+    data: /data
+    port: 7777
+    port_pool: small
+    memory: 64m
+    listed: SHOW
+    list_hosts: [list.example.com]
+    options: {SHOW: {label: Show, choices: {'-': 'No', 1: 'Yes'}}}
+"""
+
+
+def test_games_are_told_the_address_of_the_tunnel(world, client, monkeypatch):
+    known = {"play1.example.com": ["192.168.1.5", "8.8.4.4"]}
+
+    def look_up(host, *_):
+        if host not in known:
+            raise socket.gaierror("unknown")
+        return [(2, 1, 6, "", (ip, 0)) for ip in known[host]]
+
+    monkeypatch.setattr("servers.socket.getaddrinfo", look_up)
+    world.path.write_text(TUNNEL)
+    s = world()
+    one = s.create("told", "one", ALICE)
+    assert env_of(client, "GameBot-one")["HOST_IP"] == "8.8.4.4"  # never one of the home network
+    assert s.how_to_join(one) == "Type `8.8.4.4:29928`."
+    same = one.container_id
+    s.restart("one")
+    assert s.find("one").container_id == same
+    known.clear()
+    s.restart("one")  # no answer now, so what it has stays
+    assert s.find("one").container_id == same and s.how_to_join(one) == "Type `play1.example.com:29928`."
+    known["play1.example.com"] = ["1.0.0.1"]
+    s.restart("one")
+    assert env_of(client, "GameBot-one")["HOST_IP"] == "1.0.0.1"
+    s.stop("one")
+    known.clear()
+    s.create("told", "two", ALICE)
+    assert "HOST_IP" not in env_of(client, "GameBot-two")  # the game then looks for its own
+
+
+def test_hidden_games_cannot_reach_their_list(world, client):
+    world.path.write_text(TUNNEL.replace("    list_hosts: [list.example.com]\n", ""))
+    s = world()
+    s.create("hidden", "one", ALICE)
+
+    def hosts():
+        return client.containers.get("GameBot-one").attrs["HostConfig"]["ExtraHosts"] or []
+
+    assert hosts() == []
+    world.path.write_text(TUNNEL)
+    s = world()
+    s.restart("one")  # from before the bot knew about the list
+    assert hosts() == ["list.example.com:127.0.0.1"]
+    assert b"127.0.0.1" in client.containers.get("GameBot-one").exec_run("cat /etc/hosts | grep list.example.com").output
+    same = s.find("one").container_id
+    s.restart("one")
+    assert s.find("one").container_id == same
+    s.configure("one", ALICE, True, {"SHOW": "1"})
+    assert hosts() == []
+    wrong = parse_config(POOLS, None, {"g.yml": GAME + "list_hosts: ['a b']"}).problems["g.yml"]
+    assert "not the name of a server" in wrong
+
+
+def test_conan_is_hidden_and_dragonwilds_shows_the_tunnel():
+    found = parse_config(POOLS).templates
+    conan, wilds = found["conan-exiles"], found["dragonwilds"]
+    assert Servers._is_listed(conan, conan.clean({"PASSWORD": "abcd", "ADMIN_PASSWORD": "abcde"})) is False
+    assert next(o for o in conan.options if o.key == "LISTED").admin_only and conan.list_hosts
+    assert wilds.env["EOS_OVERRIDE_HOST_IP"] == mod.PUBLIC_IP
+
+
 def test_vpn_settings():
     assert parse_config(POOLS).vpn is None
     assert parse_config(POOLS + "\nvpn: {network: wg0}\n").vpn == mod.Vpn("wg0", "8.8.8.8")
@@ -1297,7 +1382,7 @@ def test_vpn_settings():
         with pytest.raises(ValueError):
             parse_config(POOLS + f"\nvpn: {wrong}\n")
     always = {k for k, t in parse_config(POOLS).templates.items() if t.listed is True}
-    assert always == {"conan-exiles", "space-engineers", "dragonwilds", "colony-survival"}
+    assert always == {"space-engineers", "dragonwilds", "colony-survival"}
     assert "listed must be" in parse_config(POOLS, None, {"g.yml": GAME + "listed: NOPE"}).problems["g.yml"]
 
 

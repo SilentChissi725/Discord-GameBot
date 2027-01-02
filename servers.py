@@ -60,13 +60,14 @@ ALL_PORTS = "*"  # the port pool of games that do not name one
 TEMPLATE_KEYS = {
     *("label", "image", "data", "port", "ports", "protocols", "port_pool", "memory", "cpus", "env", "options", "enabled"),
     *("needs_minecraft_eula", "no_new_privileges", "ready_log", "mods", "secrets", "backup", "player_env"),
-    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names", "how_to_join", "listed"),
+    *("files", "owner", "join_code", "before_stop", "same_ports", "edits", "troubles", "mod_names", "how_to_join", "listed", "list_hosts"),
 }
 OPTION_KEYS = {"label", "hint", "default", "choices", "match", "required", "images", "links", "join", "more", "with_required", "admin_only"}
 LABEL = "gamebot."
 STOP_SECONDS = 90
 DOWNLOAD_SECONDS = 20 * 60
 WHAT_IS_MY_IP = "https://api.ipify.org"
+PUBLIC_IP = "{{PUBLIC_IP}}"
 RESTART = {"Name": "unless-stopped"}
 LONG_AGO_SECONDS = 30 * 60
 UNRAID_UID, UNRAID_GID = 99, 100  # nobody:users
@@ -209,6 +210,7 @@ class Template:
     join_code: str | None  # variable for a code that players join with instead of an address
     how_to_join: str  # where to fill in the address in the game
     listed: bool | str  # tells a public list about itself: always, or only with an answer to this option
+    list_hosts: tuple[str, ...]  # what it only contacts for that list, so this is blocked while it is not listed
 
     def clean(self, raw: dict[str, str], stored: dict[str, str] | None = None) -> dict[str, str]:
         """`stored` are the answers of an existing server. A question that is new since then stays
@@ -368,6 +370,9 @@ def _parse_template(key: str, t: dict) -> Template:
     listed = t.get("listed", False)
     if not isinstance(listed, bool) and listed not in options:
         raise ValueError("listed must be true, false or the name of an option")
+    list_hosts = tuple(str(h) for h in t.get("list_hosts") or [])
+    if wrong := [h for h in list_hosts if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", h)]:
+        raise ValueError(f"list_hosts: {wrong[0]} is not the name of a server on the internet")
     if t.get("player_env"):  # from the first version of the bot
         options.setdefault(
             t["player_env"], {"label": "Your Minecraft username", "match": "[A-Za-z0-9_]{3,16}"}
@@ -479,6 +484,7 @@ def _parse_template(key: str, t: dict) -> Template:
         join_code=str(t["join_code"]) if t.get("join_code") else None,
         how_to_join=_text(t.get("how_to_join")).strip(),
         listed=listed,
+        list_hosts=list_hosts,
     )
 
 
@@ -1045,7 +1051,11 @@ class Servers:
             return self.find(server.name).container_id
         wanted = {inside for inside, folder in template.data.items() if template.mods and folder == template.mods.folder}
         old = bool(wanted - {m["Destination"] for m in container.attrs["Mounts"]})
+        blocked = self._blocked(template, json.loads(server.values))
+        old |= set(container.attrs["HostConfig"]["ExtraHosts"] or []) != {f"{host}:{ip}" for host, ip in blocked.items()}
         try:
+            env = self._public_env(template, self._ports_again(container, template))
+            old |= not env.items() <= dict(x.split("=", 1) for x in container.attrs["Config"]["Env"] if "=" in x).items()
             if template.same_ports:
                 inside = {int(x.split("/")[0]) for x in container.attrs["HostConfig"]["PortBindings"] or {}}
                 old |= inside != set(self._inside_ports(template, self._ports_again(container, template)))
@@ -1055,12 +1065,46 @@ class Servers:
             log.warning("%s starts the way it was: %s", server.name, exc)
         return self.find(server.name).container_id
 
+    @staticmethod
+    def _is_listed(t: Template, values: dict[str, str]) -> bool:
+        return t.listed if isinstance(t.listed, bool) else values.get(t.listed, "") not in ("", NOTHING)
+
+    def _blocked(self, t: Template, values: dict[str, str]) -> dict[str, str]:
+        return {} if self._is_listed(t, values) else dict.fromkeys(t.list_hosts, "127.0.0.1")
+
+    def _public_ip(self, t: Template, ports: Ports) -> str:
+        """The IP address that players use. For a tunnel that is the tunnel's, not our own."""
+        pool = self.config.get().pools[t.port_pool]
+        address = next((a for found, a in pool.items() if ports and found[: len(ports)] == ports), "")
+        try:
+            found = socket.getaddrinfo(address.rsplit(":", 1)[0], None, socket.AF_INET, socket.SOCK_STREAM) if address else []
+        except (OSError, UnicodeError):
+            log.warning("Could not look up the IP address of %s", address)
+            found = []
+        ips = sorted({entry[4][0] for entry in found})
+        return next((ip for ip in ips if ipaddress.ip_address(ip).is_global), "")
+
+    def _public_env(self, t: Template, ports: Ports) -> dict[str, str]:
+        """Settings with the IP address of the tunnel. Without one the game has to find its own."""
+        texts = {key: text for key, text in t.env.items() if PUBLIC_IP in text}
+        ip = self._public_ip(t, ports) if texts else ""
+        return {key: text.replace(PUBLIC_IP, ip) for key, text in texts.items() if ip}
+
+    def how_to_join(self, server: Server) -> str:
+        """Some games only take an IP address, and not the name that belongs to it."""
+        template = self.config.get().templates.get(server.template)
+        if not template or PUBLIC_IP not in template.how_to_join:
+            return template.how_to_join if template else ""
+        container = self.client.containers.get(server.container_id)
+        ip, port = self._public_ip(template, self._ports_again(container, template)), server.address.rpartition(":")[2]
+        typed = f"{ip}:{port}" if ip and port.isdigit() else server.address
+        return template.how_to_join.replace(PUBLIC_IP, typed)
+
     def _network(self, t: Template, values: dict[str, str]) -> dict:
         """Public lists show the address that a server calls from. With a VPN, that is the VPN's.
         Without its network the server must not run, because then it would be the home address."""
         vpn = self.config.get().vpn
-        listed = t.listed if isinstance(t.listed, bool) else values.get(t.listed, "") not in ("", NOTHING)
-        if not vpn or not listed:
+        if not vpn or not self._is_listed(t, values):
             return {}
         try:
             self.client.networks.get(vpn.network)
@@ -1229,7 +1273,8 @@ class Servers:
     ):
         inside_ports = self._inside_ports(t, ports)
         answers = self._answers(t, name, values, inside_ports)
-        env = {"TZ": self.timezone, **{key: game_files.fill_env(text, answers) for key, text in t.env.items()}}
+        env = {"TZ": self.timezone, **{key: game_files.fill_env(text, answers) for key, text in t.env.items() if PUBLIC_IP not in text}}
+        env |= self._public_env(t, ports)
         env |= {name: os.environ[name] for name in t.secrets if os.environ.get(name)}
         for option in t.options:
             env |= option.env(values.get(option.key, ""))
@@ -1269,6 +1314,7 @@ class Servers:
             },
             volumes=volumes,
             **network,
+            extra_hosts=self._blocked(t, values),
             mem_limit=t.memory,
             memswap_limit=t.memory,
             nano_cpus=int(t.cpus * 1_000_000_000),

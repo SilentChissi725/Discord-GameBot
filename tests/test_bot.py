@@ -601,9 +601,9 @@ def test_people_hear_why_a_game_does_not_start(monkeypatch):
 
 def test_people_hear_where_to_fill_in_the_address(monkeypatch):
     b = make()
-    b.servers.config.get.return_value.templates = {SRV.template: NS(how_to_join="Choose **Connect to IP**.")}
+    b.servers.how_to_join.return_value = "Choose **Connect to IP**."
     assert watch(monkeypatch, b, ["running"] * 3).endswith("\nChoose **Connect to IP**.")
-    b.servers.config.get.return_value.templates = {}
+    b.servers.how_to_join.return_value = ""
     assert "is up" in watch(monkeypatch, b, ["running"] * 3)
 
 
